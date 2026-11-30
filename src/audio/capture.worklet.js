@@ -1,8 +1,8 @@
 class HabiAudioCapture extends AudioWorkletProcessor {
   constructor() {
     super();
-    // Deliver one 50 ms packet at the actual AudioContext rate.
-    this.buffer = new Float32Array(Math.max(1, Math.round(sampleRate / 20)));
+    // Deliver one 20 ms packet at the actual AudioContext rate.
+    this.buffer = new Float32Array(Math.max(1, Math.round(sampleRate / 50)));
     this.offset = 0;
     this.port.onmessage = ({ data }) => {
       if (data?.type === 'flush') {

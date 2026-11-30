@@ -29,7 +29,12 @@ export class MeetingEngine {
           if(await window.Translator.availability(pair)!=='available'||this.destroyed)return;
           const native=await window.Translator.create({...pair,signal:this.controller.signal});
           if(this.destroyed)native.destroy?.();
-          else this.nativeTranslators.set('en-US',native);
+          else {
+            this.nativeTranslators.set('en-US',native);
+            // Load the already-installed model into memory during setup.
+            // This neutral text and its result never enter the meeting.
+            await native.translate('Hello.',{signal:this.controller.signal});
+          }
         })().catch(()=>{});
       }
       let translation = '받아쓰기 전용';

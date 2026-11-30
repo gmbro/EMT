@@ -24,3 +24,10 @@ export function canStartPreview(text) {
 export function canContinueFinalPreview(current, requested, currentGlossary, requestedGlossary) {
   return current === requested && currentGlossary === requestedGlossary;
 }
+
+
+// Only allow standalone, readily interpretable source words for a local prefix.
+// Longer phrases and all authoritative finals still use the ordinary pipeline.
+export function canStartLocalPrefix(text) {
+  return /^(?:I|we|they|yes|no|thanks|hello|goodbye)[.!?,]?$/iu.test(text.trim());
+}

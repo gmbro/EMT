@@ -1,0 +1,17 @@
+{
+  "environment": "Local release sources, 390 CSS pixel browser iframe, Google Live ASR, already installed device draft translator, prepared connection, synthesized mono audio, no physical microphone",
+  "columns": ["scenario", "firstSourceMs", "firstDraftRequestMs", "firstVisibleKoreanMs", "firstFinalTranslationMs", "confirmedSentences", "expectedSentences"],
+  "timingOrigin": "first PCM block containing a sample above 0.012 absolute amplitude",
+  "runs": [
+    ["40ms gap, contract first",525,526,528,7457,3,3],
+    ["450ms overlap",630,631,632,6255,1,3],
+    ["40ms gap, contract first",530,531,532,7255,3,3],
+    ["450ms overlap",484,485,486,6457,3,3],
+    ["40ms gap, contract first",557,558,559,7316,3,3],
+    ["450ms overlap",538,538,539,6412,1,3],
+    ["40ms gap, budget first",537,984,994,8077,3,3],
+    ["40ms gap, budget first",577,1034,1040,7762,3,3]
+  ],
+  "draftExamples": ["우리","예산은"],
+  "checks": "Confirmed sentences were compared in source order, including contract negation and USD 15,000. Both deficient overlap runs finalized only the budget sentence in the provider payload. A separate review note retained two or three interim sentences respectively. These notes do not count as confirmed translations."
+}

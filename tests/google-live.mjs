@@ -7,12 +7,12 @@ class Socket{
  close(){this.readyState=3;this.onclose?.({code:1000});}
 }
 const tokenFetch=async(url,options)=>new Response(JSON.stringify({token:'short-lived-test-token',setup:{model:'models/gemini-3.5-transcribe-live',generationConfig:{translationConfig:{targetLanguageCode:JSON.parse(options.body).target}}}}));
-test('first voiced packet is sent at 50 ms without waiting for 100 ms',async()=>{
+test('first voiced packet is sent at 20 ms',async()=>{
  Socket.instances=[];const live=await createGoogleLive({fetchImpl:tokenFetch,Socket,onUpdate:()=>{},onFinal:()=>{},onError:e=>{throw e;}});
  try{
-  live.push(new Float32Array(799).fill(.1));assert.equal(Socket.instances[0].sent.filter(m=>m.realtimeInput?.audio).length,0);
+  live.push(new Float32Array(319).fill(.1));assert.equal(Socket.instances[0].sent.filter(m=>m.realtimeInput?.audio).length,0);
   live.push(new Float32Array(1).fill(.1));const frames=Socket.instances[0].sent.filter(m=>m.realtimeInput?.audio);
-  assert.equal(frames.length,1);assert.equal(atob(frames[0].realtimeInput.audio.data).length,1600);
+  assert.equal(frames.length,1);assert.equal(atob(frames[0].realtimeInput.audio.data).length,640);
  }finally{await live.stop({flush:false});}
 });
 test('live client sends 16k PCM to one constrained Korean target for both source languages and never plays generated audio',async()=>{
@@ -91,7 +91,7 @@ test('quiet pauses keep their audio frames and never terminate a live audio stre
  try{
   live.push(new Float32Array(1600).fill(.05));live.push(new Float32Array(32000));live.push(new Float32Array(1600).fill(.05));
   const messages=Socket.instances[0].sent;
-  assert.equal(messages.filter(m=>m.realtimeInput?.audio).length,44);
+  assert.equal(messages.filter(m=>m.realtimeInput?.audio).length,110);
   assert.ok(!messages.some(m=>m.realtimeInput?.audioStreamEnd));
  }finally{await live.stop({flush:false});}
 });
@@ -105,4 +105,14 @@ test('a delay notice clears when speech stops even if no transcript arrives',asy
   time+=4000;tick();assert.equal(statuses.at(-1),'');
   time+=30000;tick();assert.equal(Socket.instances.length,1);
  }finally{await live.stop({flush:false});}
+});
+
+test('closing preserves a late sentence arriving after an initially idle assembler',async()=>{
+ Socket.instances=[];const finals=[];
+ const live=await createGoogleLive({fetchImpl:tokenFetch,Socket,onUpdate:()=>{},onFinal:r=>finals.push(r),onError:assert.fail});
+ const stop=live.stop();
+ await new Promise(r=>setTimeout(r,850));
+ await Socket.instances[0].emit({serverContent:{inputTranscription:{text:'The review is pending.',finished:true}}});
+ await stop;
+ assert.deepEqual(finals.map(r=>r.original),['The review is pending.']);
 });

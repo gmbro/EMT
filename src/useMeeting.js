@@ -2,7 +2,7 @@ import { createRecordIndex, unchangedRecord, createInputActivityPublisher, creat
 import { createTranslationGroups, TRANSLATION_PACING } from './translation-groups.mjs';
 import {englishForTranslation} from './streaming-transcript.mjs';
 import {createQwenLive,LOCAL_QWEN} from './qwen-live.mjs';
-import {canPublishPreview,needsPreview,canStartPreview,canContinueFinalPreview} from './preview-policy.mjs';
+import {canPublishPreview,needsPreview,canStartLocalPrefix,canStartPreview,canContinueFinalPreview} from './preview-policy.mjs';
 import { useEffect, useRef, useState } from 'react';
 import { MeetingEngine } from './meeting-engine.js';
 import { createLocalRecognition } from './native-speech.mjs';
@@ -606,8 +606,12 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
 
   function previewLive(record, currentEngine, session) {
     if(displayOptions.current.transcribeOnly || record.translationPacing!=='realtime')return;
-    if(previewTasks.current.has(record.id))return;
-    if(record.language!=='en-US'||!record.sourcePending||/[가-힣]/u.test(record.original)||!canStartPreview(record.original))return;
+    if(record.language!=='en-US'||!record.sourcePending||/[가-힣]/u.test(record.original))return;
+    const prefixOnly=!canStartPreview(record.original);
+    if(prefixOnly && (glossaryRef.current || !currentEngine.nativeTranslators.has('en-US') || !canStartLocalPrefix(record.original)))return;
+    const earlier=previewTasks.current.get(record.id);
+    const advanceNative=earlier?.native && record.original!==earlier.text && needsPreview(earlier.text,record.original);
+    if(earlier && !advanceNative && (!earlier.prefixOnly || prefixOnly))return;
     livePreviewRunner.current ||= createLatestTaskRunner({delay:0,canRun:()=>translationJobs.current.size<2,
       run:async(task,emit)=>{
         if(task.session!==epoch.current)return;
@@ -615,11 +619,12 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
         if(!row?.sourcePending || row.translationPacing!=='realtime' || displayOptions.current.transcribeOnly ||
            !canPublishPreview(row.original,task.text))return;
         const previous=previewTasks.current.get(task.id);
-        if(previous)return;
+        if(previous && !(previous.native && needsPreview(previous.text,task.text)) && (!previous.prefixOnly || task.prefixOnly))return;
         const controller=new AbortController();livePreviewAbort.current=controller;
         const native=!task.glossary && task.engine.nativeTranslators.get('en-US');
+        updateRecord(task.id,{previewStartedAt:row.previewStartedAt??performance.now(),previewEngine:native?'device':'cloud'});
         const promise=native ? translateNative(native,task.text,{onText:emit,signal:controller.signal,timeoutMs:900}) : task.engine.translateDraft(task.text,'en-US',{signal:controller.signal,onText:emit,context:task.context,glossary:task.glossary});
-        previewTasks.current.set(task.id,{text:task.text,glossary:task.glossary,promise,controller,native:Boolean(native)});
+        previewTasks.current.set(task.id,{text:task.text,glossary:task.glossary,promise,controller,prefixOnly:task.prefixOnly,native:Boolean(native)});
         try{return await promise;}
         finally{if(livePreviewAbort.current===controller)livePreviewAbort.current=null;}
       },
@@ -628,18 +633,18 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
         if(alive.current&&task.session===epoch.current&&row?.translationPacing==='realtime'&&!displayOptions.current.transcribeOnly&&glossaryRef.current===task.glossary&&(row.sourcePending||row.status==='translating'&&row.original===task.text)&&canPublishPreview(row.original,task.text)&&typeof text==='string')updateRecord(task.id,{translation:text,firstTranslationAfterCaptureMs:row.firstTranslationAfterCaptureMs??Math.round(performance.now()-row.captureStartedAt)});
       },onError:()=>{},
     });
-    livePreviewRunner.current.submit({id:record.id,text:record.original,context:stableContext(record),glossary:glossaryRef.current,engine:currentEngine,session});
+    livePreviewRunner.current.submit({prefixOnly,id:record.id,text:record.original,context:stableContext(record),glossary:glossaryRef.current,engine:currentEngine,session});
   }
   const standby=useRef(null);
   const vocabulary=()=>glossaryRef.current.split(/[\n=,]/).map(word=>word.trim()).filter(word=>word&&word.length<=80).slice(0,80);
-  function reserveSpeech(){
+  function reserveSpeech(onReady){
     if(LOCAL_QWEN || speechProvider!=='google')return;
     engine.current ||= new MeetingEngine();
     const options={language,vocabulary:vocabulary()};
     if(!displayOptions.current.transcribeOnly)void engine.current.prepare(language,{
       speechProvider,source,translationEnabled:true,verifyTranslation:true
     }).catch(()=>{});
-    const socket=createSpeechStandby(createGoogleLive,options);
+    const socket=createSpeechStandby(createGoogleLive,options,undefined,onReady);
     standby.current={socket,key:JSON.stringify(options)};
     return ()=>{socket.dispose();if(standby.current?.socket===socket)standby.current=null;};
   }
@@ -651,6 +656,7 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
       do {label=next<26?String.fromCharCode(65+next):String(next+1);next++;} while(used.has(label));
       used.add(label);return label;
     }
+    let lastLiveRow;
     const handlers = {
         onDiscard: id => {
           if (session !== epoch.current || !alive.current) return;
@@ -661,6 +667,7 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
         },
         onUpdate: record => {
           if (session !== epoch.current || !alive.current) return;
+          lastLiveRow=record.id;
           record={...record,sample:samplePreviewToken.current!==null};
           const previous=findRecord(record.id);
           if(previous && previous.language!==record.language)draftTranslator.current.clear();
@@ -714,6 +721,9 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
         onFinal: row => grouping.final(speakerRef.current ? {...row,speakerId:speakerRef.current,speakerManual:true} : row),
         onDiscard: rowId => grouping.discard(rowId),
         onTurnComplete: () => grouping.sourceEnd(),
+        onReview: text => {
+          if(session===epoch.current && alive.current && lastLiveRow && findRecord(lastLiveRow))updateRecord(lastLiveRow,{interimReview:text});
+        },
         onError: handlers.onError,
       };
       const reserved = provider===createGoogleLive && standby.current?.key===JSON.stringify({language:options.language,vocabulary:options.vocabulary})

@@ -33,7 +33,7 @@ function createProcessor(sampleRate, receive) {
 for (const sampleRate of [16000, 44100, 48000]) {
   for (const channelCount of [1, 2]) {
     test(`${sampleRate} Hz, ${channelCount} channel(s): variable blocks and final flush preserve all samples`, () => {
-      const packetSize = Math.round(sampleRate / 20), total = packetSize * 4 + 41;
+      const packetSize = Math.round(sampleRate / 50), total = packetSize * 4 + 41;
       const channels = Array.from({ length: channelCount }, (_, ch) =>
         Float32Array.from({ length: total }, (_, at) => Math.sin((at + ch * 30) / 45) / (ch + 1)));
       const expected = Float32Array.from(channels[0], (_, i) =>
@@ -65,13 +65,13 @@ for (const sampleRate of [16000, 44100, 48000]) {
       assert.deepEqual(new Float32Array(received), resampleMono(expected, sampleRate));
     });
   }
-  test(`${sampleRate} Hz: a full provider frame is ready on the first 128-sample render after 50 ms`, () => {
+  test(`${sampleRate} Hz: a full provider frame is ready on the first 128-sample render after 20 ms`, () => {
     const resampler = new StreamingResampler(sampleRate);
     let inputFrames = 0, first = null;
-    const framer = createPCMFramer(() => { first ??= inputFrames; }, 800);
+    const framer = createPCMFramer(() => { first ??= inputFrames; }, 320);
     const processor = createProcessor(sampleRate, ({ samples }) => framer.push(resampler.push(samples)));
     const block = new Float32Array(128).fill(0.1);
-    const expected = Math.ceil(Math.round(sampleRate / 20) / block.length) * block.length;
+    const expected = Math.ceil(Math.round(sampleRate / 50) / block.length) * block.length;
     while (inputFrames <= expected) {
       inputFrames += block.length;
       processor.process([[block]], []);

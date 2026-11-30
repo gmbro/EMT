@@ -1,10 +1,11 @@
+import {createInterimReview} from './interim-review.mjs';
 import { createSpeechHealth } from './speech-health.mjs';
 import { recordAudioUsage } from './request-metrics.mjs';
 import { createStreamingTranscript } from './streaming-transcript.mjs';
 import { createPCMFramer, pcm16Base64 } from './live-captions.mjs';
 const WS_ENDPOINT='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-export async function createGoogleLive({onUpdate,onFinal,onDiscard,onTurnComplete,onError,sample=false,signal,fetchImpl=fetch,Socket=WebSocket,language='auto',vocabulary=[],rotateAfterMs=480000,onStatus=()=>{},now=()=>performance.now(),scheduleWatch=setInterval,cancelWatch=clearInterval}) {
+export async function createGoogleLive({onUpdate,onFinal,onDiscard,onTurnComplete,onReview,onError,sample=false,signal,fetchImpl=fetch,Socket=WebSocket,language='auto',vocabulary=[],rotateAfterMs=480000,onStatus=()=>{},now=()=>performance.now(),scheduleWatch=setInterval,cancelWatch=clearInterval}) {
   const channels=[], setupCancels=new Set(),preRoll=[];
   const health=createSpeechHealth({now}), metricId=crypto.randomUUID();
   let capturedSamples=0,sentSamples=0,reconnections=0,usageReports=0;
@@ -40,7 +41,11 @@ export async function createGoogleLive({onUpdate,onFinal,onDiscard,onTurnComplet
           if(message.error){setupFailure();return;}
           if(message.sessionResumptionUpdate){const u=message.sessionResumptionUpdate;channel.canResume=Boolean(u.resumable&&u.newHandle);if(channel.canResume)channel.resumeHandle=u.newHandle;if(channel.renewRequested&&channel.canResume)void renew(channel);}
           if(message.usageMetadata){usageReports++;report();}
-          if(message.serverContent){const c=message.serverContent;if(c.inputTranscription?.text||c.interimInputTranscription?.text||c.outputTranscription?.text){lastText=now();health.response();if(delayed){delayed=false;onStatus('');}}channel.assembler.receive(c);if(c.inputTranscription?.finished){channel.assembler.flush();onTurnComplete?.();}if(c.turnComplete){channel.assembler.flush();onTurnComplete?.();health.response();if(delayed){delayed=false;onStatus('');}}}
+          if(message.serverContent){const c=message.serverContent;if(c.inputTranscription?.text||c.interimInputTranscription?.text||c.outputTranscription?.text){lastText=now();health.response();if(delayed){delayed=false;onStatus('');}}channel.review.observe(c);channel.assembler.receive(c);if(c.turnComplete || c.inputTranscription?.finished){
+            channel.endObserved=true;channel.assembler.flush();onTurnComplete?.();
+            const note=channel.review.finish();if(note)onReview?.(note);
+            health.response();if(delayed){delayed=false;onStatus('');}
+          }}
           if(message.goAway){channel.renewRequested=true;const ms=Math.max(1000,(parseFloat(message.goAway.timeLeft)||20)*1000-2000);clearTimeout(channel.renewTimer);channel.renewTimer=setTimeout(()=>void renew(channel,!channel.canResume),ms);if(channel.canResume)void renew(channel);else if(channel.assembler.idle)void renew(channel,true);}
         }catch{setupFailure();}
       });
@@ -61,6 +66,7 @@ export async function createGoogleLive({onUpdate,onFinal,onDiscard,onTurnComplet
   try {
     for(const target of ['ko']){
       const channel={target,buffer:[],reconnects:[],reconnecting:false,canResume:false};
+      channel.review=createInterimReview();
       channel.assembler=createStreamingTranscript({sample,language,onDiscard,onUpdate:r=>onUpdate(timed(r)),onFinal:r=>onFinal(timed(r))});
       channels.push(channel);
     }
@@ -72,9 +78,9 @@ export async function createGoogleLive({onUpdate,onFinal,onDiscard,onTurnComplet
     if(!firstFrame){firstFrame=performance.now();lastText=firstFrame;}
     
     const message=JSON.stringify({realtimeInput:{audio:{data:pcm16Base64(pcm),mimeType:'audio/pcm;rate=16000'}}});
-    preRoll.push(message);if(preRoll.length>20)preRoll.shift();
+    preRoll.push(message);if(preRoll.length>50)preRoll.shift();
     for(const c of channels){
-      if(c.reconnecting){if(c.buffer.length>=240){fail('음성 연결 갱신이 늦어져 전송을 멈췄어요. 다시 시작해 주세요.');return;}c.buffer.push(message);continue;}
+      if(c.reconnecting){if(c.buffer.length>=600){fail('음성 연결 갱신이 늦어져 전송을 멈췄어요. 다시 시작해 주세요.');return;}c.buffer.push(message);continue;}
       if(c.socket.readyState!==1){fail('음성 연결이 끊겼어요. 다시 시작해 주세요.');return;}
       if(c.socket.bufferedAmount>512000){fail('네트워크가 느려 음성 전송을 멈췄어요. 다시 시작해 주세요.');return;}
       c.socket.send(message);sentSamples+=pcm.length;
@@ -87,7 +93,7 @@ export async function createGoogleLive({onUpdate,onFinal,onDiscard,onTurnComplet
     send(pcm);
     const rms=Math.sqrt(pcm.reduce((sum,value)=>sum+value*value,0)/Math.max(1,pcm.length));
     if(rms>=.003){lastVoice=now();health.voice();}
-  },800);
+  },320);
   watchdog=scheduleWatch(()=>{
     report();if(finishing||closed)return;
     for(const channel of channels)if(now()-channel.connectedAt>rotateAfterMs && channel.assembler.idle && now()-lastVoice>1500)void renew(channel,true);
@@ -99,7 +105,15 @@ export async function createGoogleLive({onUpdate,onFinal,onDiscard,onTurnComplet
   return {push:samples=>framer.push(samples),finalize(){if(!closed&&!finishing)endAudio();},async stop({flush=true}={}){
     if(stopTask)return stopTask;if(closed)return;
     stopTask=(async()=>{finishing=true;cancelWatch(watchdog);framer.flush();
-      if(flush){endAudio();await pause(700);for(let n=0;n<18&&channels.some(c=>!c.assembler.idle)&&!closed;n++)await pause(100);for(const c of channels)c.assembler.flush();}
+      if(flush){
+        for(const channel of channels)channel.endObserved=false;
+        endAudio();
+        for(let n=0;n<30&&!closed;n++){
+          await pause(100);
+          if(n>=6 && channels.every(c=>c.endObserved && c.assembler.idle))break;
+        }
+        for(const channel of channels){channel.assembler.flush();const note=channel.review.finish();if(note)onReview?.(note);}
+      }
       abort();signal?.removeEventListener('abort',abort);
     })();return stopTask;
   }};
