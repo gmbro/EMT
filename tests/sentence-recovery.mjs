@@ -11,3 +11,10 @@ test('rejects conflicting polarity, numbers and ambiguous positions',()=>{
   assert.equal(verifiedInsertions(turn,b,turn.replace('15,000','50,000')),null);
   assert.equal(verifiedInsertions(turn,a,turn),null);
 });
+
+import {sparseEnglishTurn} from '../src/sentence-recovery.mjs';
+test('only requests a blind replay for substantial voiced audio with sparse English text',()=>{
+  assert.equal(sparseEnglishTurn('The budget is $15,000.',60000),true);
+  assert.equal(sparseEnglishTurn('The budget is $15,000.',20000),false);
+  assert.equal(sparseEnglishTurn('예산은 $15,000입니다.',60000),false);
+});

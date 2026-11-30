@@ -23,9 +23,10 @@ class ObservedSocket extends WebSocket {
  }
  set onmessage(listener){
    super.onmessage=async event=>{
-     if(scenario==='recover' && this.primary){
+     if(['blind','recover'].includes(scenario) && this.primary){
        const msg=JSON.parse(typeof event.data==='string'?event.data:await event.data.text());
        const input=msg.serverContent?.inputTranscription;
+       if(scenario==='blind' && msg.serverContent) delete msg.serverContent.interimInputTranscription;
        if(input?.text && /budget/i.test(input.text)){
          const middle=input.text.match(/The budget is [^.]+\./i)?.[0];
          if(middle)input.text=middle;
@@ -38,7 +39,7 @@ class ObservedSocket extends WebSocket {
 
 }
 window.WebSocket=ObservedSocket;
-const fixture=scenario==='overlap'?'overlap':['rapid','recover'].includes(scenario)?'rapid':scenario==='budget'?'budget-first':'alternating';
+const fixture=scenario==='concurrent'?'concurrent':['overlap','blind'].includes(scenario)?'overlap':['rapid','recover'].includes(scenario)?'rapid':scenario==='budget'?'budget-first':'alternating';
 let requestedAt;
 const fetchReal=window.fetch.bind(window);
 window.fetch=(url,...args)=>{

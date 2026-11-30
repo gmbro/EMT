@@ -1,0 +1,78 @@
+{
+  "device": "USB iPhone, iOS Safari 27.3, non-simulator, fixture injected into the candidate capture path, production Google endpoints, prepared connection, no microphone",
+  "timing": "From first voiced PCM callback to first completed visible row. For blind loss this initially measures the surviving middle row. First contract sentence voiced duration approximately 1711 ms (16 kHz isolated source at mix gain).",
+  "conditions": {
+    "overlap": "450 ms nominal overlap",
+    "concurrent": "second voice starts 100 ms after first, mono mix, contract then budget then repeated contract",
+    "blind": "450 ms mix; remove all primary interim results and retain only budget in primary full result. Independent replays unmodified."
+  },
+  "runs": [
+    {
+      "scenario": "concurrent",
+      "firstCompletedVisibleRowMs": 2846,
+      "rows": [
+        "We have not approved the contract. / 우리는 계약을 승인하지 않았습니다. / complete",
+        "We have not approved the contract. / 우리는 계약을 승인하지 않았습니다. / complete"
+      ],
+      "review": false
+    },
+    {
+      "scenario": "concurrent",
+      "firstCompletedVisibleRowMs": 2439,
+      "rows": [
+        "We have not approved the contract. / 저희는 계약을 승인하지 않았습니다. / complete",
+        "We have not approved the contract. / 계약서를 승인하지 않았습니다. / complete"
+      ],
+      "review": false
+    },
+    {
+      "scenario": "concurrent",
+      "firstCompletedVisibleRowMs": 2596,
+      "rows": [
+        "We have not approved the contract. / 우리는 계약을 승인하지 않았습니다. / complete",
+        "We have not approved the contract. / 저희는 계약을 승인하지 않았습니다. / complete"
+      ],
+      "review": false
+    },
+    {
+      "scenario": "blind",
+      "firstCompletedVisibleRowMs": 6495,
+      "rows": [
+        "We have not approved the contract. / 저희는 아직 계약을 승인하지 않았습니다. / complete · 복구",
+        "The budget is $15,000. / 예산은 15,000달러입니다. / complete",
+        "We have not approved the contract. / 저희는 계약을 승인하지 않았습니다. / complete · 복구"
+      ],
+      "review": false
+    },
+    {
+      "scenario": "overlap",
+      "firstCompletedVisibleRowMs": 2504,
+      "rows": [
+        "We have not approved the contract. / 저희는 계약을 승인하지 않았습니다. / complete",
+        "The budget is $16,000. / 예산은 16,000달러입니다. / complete",
+        "We have not approved the contract. / 우리는 그 계약을 승인하지 않았습니다. / complete"
+      ],
+      "review": true
+    },
+    {
+      "scenario": "overlap",
+      "firstCompletedVisibleRowMs": 2453,
+      "rows": [
+        "We have not approved the contract. / 우리는 아직 계약을 승인하지 않았습니다. / complete",
+        "The budget is $15,000. / 예산은 15,000달러입니다. / complete",
+        "We have not approved the contract. / 저희는 계약을 승인하지 않았습니다. / complete"
+      ],
+      "review": false
+    },
+    {
+      "scenario": "overlap",
+      "firstCompletedVisibleRowMs": 2487,
+      "rows": [
+        "We have not approved the contract. / 저희는 아직 계약을 승인하지 않았습니다. / complete",
+        "The budget is $15,000. / 예산은 15,000달러입니다. / complete",
+        "We have not approved the contract. / 저희는 계약을 승인하지 않았습니다. / complete"
+      ],
+      "review": false
+    }
+  ]
+}

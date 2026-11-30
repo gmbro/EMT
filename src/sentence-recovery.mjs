@@ -37,21 +37,33 @@ export function verifiedInsertions(candidate, authoritative, replay) {
   return before.length||after.length?{before,after}:null;
 }
 
+// Voiced duration excludes silence. A sparse transcript is a reason to
+// listen again, never evidence that a particular phrase was spoken.
+export function sparseEnglishTurn(text, voicedSamples) {
+  const words=text.trim().split(/\s+/u).length;
+  return /[a-z]/iu.test(text) && !/[가-힣]/u.test(text) &&
+    voicedSamples>=32000 && voicedSamples/16000>words*0.55;
+}
+
 export async function verifyTurnAudio(connect,pcm,options){
   const controller=new AbortController();
-  const signal=AbortSignal.any([options.signal,controller.signal,AbortSignal.timeout(11000)]);
+  const signal=AbortSignal.any([options.signal,controller.signal,AbortSignal.timeout(18000)]);
   const finals=[];
-  let live,failed=false;
+  let live,failed=false,repeated;
   try{
-    live=await connect({...options,signal,onUpdate:()=>{},onStatus:()=>{},
+    live=await connect({...options,signal,onReview:note=>{if(note)repeated=note;},onUpdate:()=>{},onStatus:()=>{},
       onError:()=>{failed=true;controller.abort();},
       onFinal:row=>{if(!row.sourcePending)finals.push(row.original);}});
     // Send bounded batches and yield between them to avoid socket backpressure.
-    for(let i=0;i<pcm.length;i+=3200){
-      signal.throwIfAborted();live.push(pcm.subarray(i,i+3200));
-      await new Promise(resolve=>setTimeout(resolve,55));
+    const batch=options.compareHypotheses?640:3200;
+    const interval=options.compareHypotheses?40:55;
+    for(let i=0;i<pcm.length;i+=batch){
+      signal.throwIfAborted();live.push(pcm.subarray(i,i+batch));
+      await new Promise(resolve=>setTimeout(resolve,interval));
     }
     await live.stop();signal.throwIfAborted();
-    return failed?'':finals.join(' ');
+    const final=finals.join(' ');
+    if(failed)return '';
+    return options.compareHypotheses && repeated && verifiedInsertions(repeated,final,repeated) ? repeated : final;
   }finally{await live?.stop({flush:false});controller.abort();}
 }

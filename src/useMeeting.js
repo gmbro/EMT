@@ -1,3 +1,4 @@
+import {sentenceBoundary} from './streaming-transcript.mjs';
 import { createRecordIndex, unchangedRecord, createInputActivityPublisher, createLatestCheckpointWriter } from './meeting-state.mjs';
 import { createTranslationGroups, TRANSLATION_PACING } from './translation-groups.mjs';
 import {englishForTranslation} from './streaming-transcript.mjs';
@@ -657,11 +658,13 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
       do {label=next<26?String.fromCharCode(65+next):String(next+1);next++;} while(used.has(label));
       used.add(label);return label;
     }
-    let lastLiveRow,recoveryTask;
+    let lastLiveRow,recoveryTask,preparedSentence;
+    const numberReview=new Map();
     const turnRows=[];
     const recoveryController=new AbortController();
     const handlers = {
         onDiscard: id => {
+          numberReview.delete(id);
           if (session !== epoch.current || !alive.current) return;
           previewTasks.current.get(id)?.controller.abort();
           previewTasks.current.delete(id);
@@ -671,6 +674,14 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
         onUpdate: record => {
           if (session !== epoch.current || !alive.current) return;
           lastLiveRow=record.id;
+          if(record.sourcePending && record.language==='en-US'){
+            const amount=record.original.match(/(?:[$€£]\s*)?\d{1,3}(?:,\d{3})+(?:\.\d+)?/u)?.[0].replace(/[^\d.]/g,'');
+            if(amount){
+              const observed=numberReview.get(record.id) || {last:'',repeated:new Map()};
+              if(observed.last===amount && observed.repeated.size<8)observed.repeated.set(amount,record.original);
+              observed.last=amount;numberReview.set(record.id,observed);
+            }
+          }
           record={...record,sample:samplePreviewToken.current!==null};
           const previous=findRecord(record.id);
           if(previous && previous.language!==record.language)draftTranslator.current.clear();
@@ -683,10 +694,29 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
           const update = { ...record,captureStartedAt:captureClock.current,firstVoiceAt:firstVoiceClock.current,firstSourceAfterCaptureMs:previous?.firstSourceAfterCaptureMs??Math.round(performance.now()-captureClock.current), translation: record.language === 'ko-KR' || stalePreview ? '' : previous?.translation || record.translation, status: record.sourcePending ? 'recognizing' : record.language === 'ko-KR' ? 'recognizing' : 'translating', error: '' };
           if (findRecord(record.id)) updateRecord(record.id, update);
           else appendRecord(update);
+          // Start the production-quality translation as soon as punctuation
+          // arrives. The final path shares the request by exact text and context.
+          const boundary=record.sourcePending && record.language==='en-US' &&
+            record.translationPacing==='realtime' && !displayOptions.current.transcribeOnly &&
+            sentenceBoundary(record.original);
+          if(boundary && boundary<=1200){
+            const text=record.original.slice(0,boundary).trim();
+            if(preparedSentence?.id!==record.id || preparedSentence.text!==text){
+              preparedSentence={id:record.id,text};
+              void currentEngine.translate(text,'en-US',{context:stableContext(record),glossary:glossaryRef.current,
+                signal}).catch(()=>{});
+            }
+          }
           previewLive(record,currentEngine,session);
         },
         onFinal: record => {
           if (session !== epoch.current || !alive.current) return;
+          const observed=numberReview.get(record.id);
+          numberReview.delete(record.id);
+          if(observed){
+            const variants=[...observed.repeated].filter(([value])=>!record.original.replaceAll(',','').match(/\d+(?:\.\d+)?/g)?.includes(value));
+            if(variants.length)record={...record,numberUncertain:true,interimReview:variants.map(([,phrase])=>phrase).join(' / ')};
+          }
           const preview=previewTasks.current.get(record.id);
           if(preview && (preview.native || glossaryRef.current!==preview.glossary || record.original!==preview.text))preview.controller.abort();
           record={...record,sample:samplePreviewToken.current!==null};
@@ -725,12 +755,12 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
         onFinal: row => grouping.final(speakerRef.current ? {...row,speakerId:speakerRef.current,speakerManual:true} : row),
         onDiscard: rowId => grouping.discard(rowId),
         onTurnComplete: () => grouping.sourceEnd(),
-        onReview: (note,pcm,original,candidate) => {
+        onReview: (note,pcm,original,candidate,sparse) => {
           if(session!==epoch.current || !alive.current || !findRecord(lastLiveRow))return;
           const noteId=lastLiveRow;
           if(note)updateRecord(noteId,{interimReview:note});
           const text=candidate && verifiedInsertions(candidate,original,candidate) ? candidate : note;
-          if(!text)return;
+          if(!text && !sparse)return;
           if(!pcm || !original || recoveryTask || translationPacingRef.current!=='realtime' || displayOptions.current.transcribeOnly)return;
           const anchors=[];
           for(const id of [...turnRows].reverse()){
@@ -745,8 +775,15 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
           const valid=()=>session===epoch.current && alive.current && !recoveryController.signal.aborted &&
             anchors.every(a=>findRecord(a.id)?.original===a.original);
           recoveryTask=(async()=>{
-            const replay=await verifyTurnAudio(createGoogleLive,pcm,{language:inputLanguage,vocabulary:vocabulary(),signal:AbortSignal.any([signal,recoveryController.signal])});
-            const parts=verifiedInsertions(text,original,replay);
+            const listen=()=>verifyTurnAudio(createGoogleLive,pcm,{compareHypotheses:!text && sparse,language:inputLanguage,vocabulary:vocabulary(),signal:AbortSignal.any([signal,recoveryController.signal])});
+            const replay=await listen();
+            if(!valid())return;
+            // When the primary stream missed the words entirely, require
+            // agreement from two replays before inserting around the anchor.
+            let parts=text && verifiedInsertions(text,original,replay);
+            if(!parts && sparse && verifiedInsertions(replay,original,replay)){
+              parts=verifiedInsertions(replay,original,await listen());
+            }
             if(!valid()||!parts)return;
             const rows=historyRef.current.records;
             const first=rows.findIndex(r=>r.id===anchors[0].id),last=rows.findIndex(r=>r.id===anchors.at(-1).id);

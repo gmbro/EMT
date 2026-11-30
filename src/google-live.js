@@ -1,3 +1,4 @@
+import {sparseEnglishTurn} from './sentence-recovery.mjs';
 import {createInterimReview} from './interim-review.mjs';
 import { createSpeechHealth } from './speech-health.mjs';
 import { recordAudioUsage } from './request-metrics.mjs';
@@ -9,24 +10,26 @@ export async function createGoogleLive({onUpdate,onFinal,onDiscard,onTurnComplet
   const channels=[], setupCancels=new Set(),preRoll=[];
   const health=createSpeechHealth({now}), metricId=crypto.randomUUID();
   let capturedSamples=0,sentSamples=0,reconnections=0,usageReports=0;
+  let voicedSamples=0;
   let preVoice=[],audio=[],audioLength=0,audioOverflow=false,authoritative='';
   function finishReview(channel){
     const candidate=channel.lastHypothesis;channel.lastHypothesis='';
     const note=channel.review.finish();
-    if(note || (candidate && authoritative.trim() && candidate.length>authoritative.trim().length && onReview && earlyEndpoint())){
+    const sparse=earlyEndpoint() && sparseEnglishTurn(authoritative,voicedSamples);
+    if(note || sparse || (candidate && authoritative.trim() && candidate.length>authoritative.trim().length && onReview && earlyEndpoint())){
       let pcm;
       if(!audioOverflow && audioLength){
         pcm=new Float32Array(audioLength);let at=0;
         for(const frame of audio){pcm.set(frame,at);at+=frame.length;}
       }
-      onReview?.(note,pcm,authoritative.trim(),candidate);
+      onReview?.(note,pcm,authoritative.trim(),candidate,sparse);
     }
-    preVoice=[];audio=[];audioLength=0;audioOverflow=false;authoritative='';
+    voicedSamples=0;preVoice=[];audio=[];audioLength=0;audioOverflow=false;authoritative='';
   }
   const report=()=>recordAudioUsage(metricId,{capturedSeconds:capturedSamples/16000,sentSeconds:sentSamples/16000,reconnections,usageReports});
   let delayed=false,watchdog,stopTask,closed=false,finishing=false,failureSent=false,lastText=now(),lastVoice=0,firstFrame=0;
   const fail=message=>{if(closed||finishing||failureSent)return;failureSent=true;for(const c of channels)c.assembler.flush();report();onError(new Error(message));};
-  const abort=()=>{report();closed=true;cancelWatch(watchdog);for(const cancel of setupCancels)cancel();setupCancels.clear();for(const c of channels){clearTimeout(c.renewTimer);c.assembler.dispose();c.buffer.length=0;c.socket?.close();}};
+  const abort=()=>{report();closed=true;cancelWatch(watchdog);for(const cancel of setupCancels)cancel();setupCancels.clear();for(const c of channels){clearTimeout(c.renewTimer);clearTimeout(c.endpointTimer);c.assembler.dispose();c.buffer.length=0;c.socket?.close();}};
   const timed=record=>({...record,liveFirstSourceStreamMs:Math.round(record.startedAt-firstFrame),liveFirstTranslationStreamMs:record.liveFirstTranslationMs===undefined?undefined:Math.round(record.startedAt-firstFrame+record.liveFirstTranslationMs),liveLastVoiceStreamMs:lastVoice?Math.round(lastVoice-firstFrame):undefined});
   async function connect(channel) {
     const requestController=new AbortController(), cancelFetch=()=>requestController.abort();
@@ -57,9 +60,12 @@ export async function createGoogleLive({onUpdate,onFinal,onDiscard,onTurnComplet
           if(message.usageMetadata){usageReports++;report();}
           if(message.serverContent){const c=message.serverContent;if(c.inputTranscription?.text||c.interimInputTranscription?.text||c.outputTranscription?.text){lastText=now();health.response();if(delayed){delayed=false;onStatus('');}}if(c.inputTranscription?.text)authoritative=(authoritative+" "+c.inputTranscription.text).slice(-6000);if(c.interimInputTranscription?.text)channel.lastHypothesis=(authoritative+' '+c.interimInputTranscription.text).trim().slice(-6000);channel.review.observe(c);channel.assembler.receive(c);
           if(!finishing && capturedSamples>0 && !channel.endpointPending && earlyEndpoint() && sentenceBoundary(c.interimInputTranscription?.text || '')){
-            channel.endpointPending=true;endAudio();
+            channel.endpointPending=true;
+            // Include the first syllables of the following speaker before
+            // asking the recognizer to close the previous sentence.
+            channel.endpointTimer=setTimeout(()=>{if(!closed&&!finishing&&!channel.reconnecting)endAudio();},180);
           }if(c.turnComplete || c.inputTranscription?.finished){
-            channel.endpointPending=false;channel.endObserved=true;channel.assembler.flush();onTurnComplete?.();
+            clearTimeout(channel.endpointTimer);channel.endpointPending=false;channel.endObserved=true;channel.assembler.flush();onTurnComplete?.();
             finishReview(channel);
             health.response();if(delayed){delayed=false;onStatus('');}
           }}
@@ -74,7 +80,7 @@ export async function createGoogleLive({onUpdate,onFinal,onDiscard,onTurnComplet
     if(closed||finishing||channel.reconnecting||!fresh&&!channel.canResume)return;
     channel.reconnects=channel.reconnects.filter(at=>performance.now()-at<60000);
     if(channel.reconnects.length>=2){fail('음성 연결이 반복해서 끊겨 전송을 멈췄어요. 네트워크를 확인해 주세요.');return;}
-    channel.reconnects.push(performance.now());reconnections++;channel.reconnecting=true;onStatus('음성 연결을 복구하고 있어요.');channel.renewRequested=false;clearTimeout(channel.renewTimer);channel.socket.close();if(fresh){channel.review.finish();channel.lastHypothesis='';preVoice=[];audio=[];audioLength=0;audioOverflow=false;authoritative='';channel.assembler.flush();channel.resumeHandle=undefined;channel.buffer.push(...preRoll);}
+    clearTimeout(channel.endpointTimer);channel.endpointPending=false;channel.reconnects.push(performance.now());reconnections++;channel.reconnecting=true;onStatus('음성 연결을 복구하고 있어요.');channel.renewRequested=false;clearTimeout(channel.renewTimer);channel.socket.close();if(fresh){channel.review.finish();channel.lastHypothesis='';voicedSamples=0;preVoice=[];audio=[];audioLength=0;audioOverflow=false;authoritative='';channel.assembler.flush();channel.resumeHandle=undefined;channel.buffer.push(...preRoll);}
     try {await connect(channel);if(closed)return;for(const message of channel.buffer){channel.socket.send(message);const data=JSON.parse(message).realtimeInput?.audio?.data;if(data)sentSamples+=atob(data).length/2;}channel.buffer.length=0;channel.reconnecting=false;health.response();onStatus(fresh?'음성 연결을 복구했어요. 끊긴 구간의 원문을 확인해 주세요.':'');}
     catch{channel.buffer.length=0;channel.reconnecting=false;fail('음성 연결을 갱신하지 못했어요. 표시된 원문은 남아 있으니 다시 시작해 주세요.');}
   }
@@ -108,6 +114,7 @@ export async function createGoogleLive({onUpdate,onFinal,onDiscard,onTurnComplet
   const framer=createPCMFramer(pcm=>{
     const rms=Math.sqrt(pcm.reduce((sum,value)=>sum+value*value,0)/Math.max(1,pcm.length));
     if(earlyEndpoint() && !audioOverflow){
+      if(rms>=.003)voicedSamples+=pcm.length;
       if(!audioLength && rms<.003){
         preVoice.push(pcm);if(preVoice.length>8)preVoice.shift();
       }else{
