@@ -2,9 +2,9 @@
 export function createSpeechStandby(connect, options, ttl = 25000, onReady = () => {}) {
   const controller = new AbortController();
   let handlers, claimed = false, failed = false;
-  const callbacks = Object.fromEntries(['onUpdate','onFinal','onDiscard','onReview','onTurnComplete','onStatus','onError'].map(name => [name, (...args) => {
+  const callbacks = Object.fromEntries(['onUpdate','onFinal','onDiscard','onReview','earlyEndpoint','onTurnComplete','onStatus','onError'].map(name => [name, (...args) => {
     if (!handlers && name === 'onError') { failed = true; controller.abort(); }
-    handlers?.[name]?.(...args);
+    return handlers?.[name]?.(...args);
   }]));
   const promise = connect({...options, ...callbacks, signal:controller.signal});
   promise.then(()=>{

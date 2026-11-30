@@ -103,7 +103,7 @@ const TranscriptTurn=React.memo(function TranscriptTurn({speaker,rows,detected,f
  return <article className="turn" data-language={rows[0].language} data-transcript-id={rows[0].id}>
  {detected&&<><small>{speaker && '화자 '+speaker+' · '} {new Date(rows[0].createdAt).toLocaleTimeString('ko-KR')}</small> <button className="speaker-edit" onClick={()=>onSpeakerRows(rows)}>화자 수정</button> {speaker&&focused!==speaker&&<button className="speaker-edit" onClick={()=>onFocus(speaker)}>이 화자만 보기</button>}</>}
  <small>{rows[0].language==='ko-KR'?'한국어 직접 전사 · 새 발언':'영어 원문'}</small>
- <p lang={rows[0].language}>{rows.map(r=><span key={r.id} className={r.sourcePending?'pending-text':''} onDoubleClick={()=>{if(!workingRecord(r)&&ready)onEdit({...r});}}>{r.original} {r.incomplete&&' [인식 미완료]'}{r.userEdited&&' [원문 수정됨]'}</span>)}</p>
+ <p lang={rows[0].language}>{rows.map(r=><span key={r.id} className={r.sourcePending?'pending-text':''} onDoubleClick={()=>{if(!workingRecord(r)&&ready)onEdit({...r});}}>{r.original} {r.recovered&&' [복구됨]'}{r.incomplete&&' [인식 미완료]'}{r.userEdited&&' [원문 수정됨]'}</span>)}</p>
  {rows[0].language!=='ko-KR'&&rows.some(r=>r.translation||r.status==='error')&&<><small className="turn-translation">한국어 번역</small><p lang="ko" className="turn-translation">{rows.map(r=><span key={r.id} className={r.status==='complete'?'':'pending-text'}>{r.translation} {r.status==='error'&&<button onClick={()=>onRetry(r.id)}>다시 번역</button>}</span>)}</p></>}
  {rows.filter(r=>r.interimReview).map(r=><details key={r.id} className="interim-review"><summary>확정 기록과 다른 임시 원문 확인</summary><p lang="en">{r.interimReview}</p></details>)}
  </article>;

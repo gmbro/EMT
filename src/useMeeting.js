@@ -21,6 +21,7 @@ import { createReplyScheduler } from './reply-scheduler.mjs';
 import { meetingContext } from './meeting-context.mjs';
 import { usageSummary, subscribeUsage } from './request-metrics.mjs';
 import {translateNative} from './native-translation.mjs';
+import {verifyTurnAudio,verifiedInsertions} from './sentence-recovery.mjs';
 import {createSpeechStandby} from './standby-speech.mjs';
 import { createGoogleLive } from './google-live.js';
 
@@ -254,7 +255,7 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
   }
   function findRecord(id) { return recordIndex.current.get(historyRef.current.records, id); }
   function appendRecord(record) {
-    if(speakerRef.current&&!record.mixedSpeakers)record={...record,speakerId:speakerRef.current,speakerManual:true};
+    if(speakerRef.current&&!record.recovered&&!record.mixedSpeakers)record={...record,speakerId:speakerRef.current,speakerManual:true};
     const current = historyRef.current, records = [...current.records];
     const index = records.findIndex(row => row.createdAt > record.createdAt);
     records.splice(index < 0 ? records.length : index, 0, record);
@@ -656,7 +657,9 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
       do {label=next<26?String.fromCharCode(65+next):String(next+1);next++;} while(used.has(label));
       used.add(label);return label;
     }
-    let lastLiveRow;
+    let lastLiveRow,recoveryTask;
+    const turnRows=[];
+    const recoveryController=new AbortController();
     const handlers = {
         onDiscard: id => {
           if (session !== epoch.current || !alive.current) return;
@@ -694,6 +697,7 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
             previewTasks.current.delete(record.id);
             previewContexts.current.delete(record.id);
           }
+          if(!record.sourcePending){turnRows.push(record.id);if(turnRows.length>100)turnRows.shift();}
           queueTranslation(record, currentEngine, session);
         },
         onError: failure => { if (session === epoch.current && alive.current) { setError(failure.message); mutateHistory(rows=>rows.map(row=>row.live && row.status!=='complete' && !translationJobs.current.has(row.id) ? {...row,status:'error',error:failure.message} : row)); void stopRef.current?.({ flush: false }); } },
@@ -712,7 +716,7 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
         ? (await import('./deepgram-live.mjs')).createDeepgramLive : createGoogleLive;
       if (signal.aborted) throw new DOMException('음성 연결을 취소했어요.', 'AbortError');
       const options = {
-        allocateSpeaker, diarize: separateSpeakers,
+        allocateSpeaker, diarize: separateSpeakers, earlyEndpoint:()=>translationPacingRef.current==='realtime',
         onStatus: message => { if(session===epoch.current&&alive.current)setError(message); },
         language: inputLanguage,
         vocabulary: vocabulary(),
@@ -721,8 +725,40 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
         onFinal: row => grouping.final(speakerRef.current ? {...row,speakerId:speakerRef.current,speakerManual:true} : row),
         onDiscard: rowId => grouping.discard(rowId),
         onTurnComplete: () => grouping.sourceEnd(),
-        onReview: text => {
-          if(session===epoch.current && alive.current && lastLiveRow && findRecord(lastLiveRow))updateRecord(lastLiveRow,{interimReview:text});
+        onReview: (note,pcm,original,candidate) => {
+          if(session!==epoch.current || !alive.current || !findRecord(lastLiveRow))return;
+          const noteId=lastLiveRow;
+          if(note)updateRecord(noteId,{interimReview:note});
+          const text=candidate && verifiedInsertions(candidate,original,candidate) ? candidate : note;
+          if(!text)return;
+          if(!pcm || !original || recoveryTask || translationPacingRef.current!=='realtime' || displayOptions.current.transcribeOnly)return;
+          const anchors=[];
+          for(const id of [...turnRows].reverse()){
+            const r=findRecord(id);
+            if(!r || r.language!=='en-US')break;
+            anchors.unshift(r);
+            const combined=anchors.map(a=>a.original).join(' ');
+            if(combined===original)break;
+            if(!original.endsWith(combined))return;
+          }
+          if(!anchors.length || anchors.map(a=>a.original).join(' ')!==original)return;
+          const valid=()=>session===epoch.current && alive.current && !recoveryController.signal.aborted &&
+            anchors.every(a=>findRecord(a.id)?.original===a.original);
+          recoveryTask=(async()=>{
+            const replay=await verifyTurnAudio(createGoogleLive,pcm,{language:inputLanguage,vocabulary:vocabulary(),signal:AbortSignal.any([signal,recoveryController.signal])});
+            const parts=verifiedInsertions(text,original,replay);
+            if(!valid()||!parts)return;
+            const rows=historyRef.current.records;
+            const first=rows.findIndex(r=>r.id===anchors[0].id),last=rows.findIndex(r=>r.id===anchors.at(-1).id);
+            const insert=(sentences,lo,hi)=>sentences.forEach((original,i)=>{
+              const row={id:crypto.randomUUID(),original,language:'en-US',translation:'',translationBatch:true,
+                firstVoiceAt:anchors[0].firstVoiceAt,captureStartedAt:anchors[0].captureStartedAt,recovered:true,createdAt:lo+(hi-lo)*(i+1)/(sentences.length+1),input:'voice',live:true,sourcePending:false,status:'translating'};
+              appendRecord(row);queueTranslation(row,currentEngine,session);
+            });
+            insert(parts.before,rows[first-1]?.createdAt??rows[first].createdAt-1,rows[first].createdAt);
+            insert(parts.after,rows[last].createdAt,Math.min(rows[last+1]?.createdAt??Infinity,rows[last].createdAt+1));
+            if([...parts.before,original,...parts.after].join(' ')===text)updateRecord(noteId,{interimReview:''});
+          })().catch(()=>{}).finally(()=>{recoveryTask=null;});
         },
         onError: handlers.onError,
       };
@@ -733,7 +769,9 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
         push(samples) { live.push(samples); grouping.audio(samples); },
         async stop(options = {}) {
           try {
+            if(options.flush===false)recoveryController.abort();
             await live.stop(options);
+            await recoveryTask;
             if(options.flush!==false)grouping.flush({includeDrafts:true});
           } finally {
             grouping.dispose();

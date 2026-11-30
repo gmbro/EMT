@@ -1,14 +1,28 @@
 import {createInterimReview} from './interim-review.mjs';
 import { createSpeechHealth } from './speech-health.mjs';
 import { recordAudioUsage } from './request-metrics.mjs';
-import { createStreamingTranscript } from './streaming-transcript.mjs';
+import { createStreamingTranscript,sentenceBoundary } from './streaming-transcript.mjs';
 import { createPCMFramer, pcm16Base64 } from './live-captions.mjs';
 const WS_ENDPOINT='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-export async function createGoogleLive({onUpdate,onFinal,onDiscard,onTurnComplete,onReview,onError,sample=false,signal,fetchImpl=fetch,Socket=WebSocket,language='auto',vocabulary=[],rotateAfterMs=480000,onStatus=()=>{},now=()=>performance.now(),scheduleWatch=setInterval,cancelWatch=clearInterval}) {
+export async function createGoogleLive({onUpdate,onFinal,onDiscard,onTurnComplete,onReview,earlyEndpoint=()=>false,onError,sample=false,signal,fetchImpl=fetch,Socket=WebSocket,language='auto',vocabulary=[],rotateAfterMs=480000,onStatus=()=>{},now=()=>performance.now(),scheduleWatch=setInterval,cancelWatch=clearInterval}) {
   const channels=[], setupCancels=new Set(),preRoll=[];
   const health=createSpeechHealth({now}), metricId=crypto.randomUUID();
   let capturedSamples=0,sentSamples=0,reconnections=0,usageReports=0;
+  let preVoice=[],audio=[],audioLength=0,audioOverflow=false,authoritative='';
+  function finishReview(channel){
+    const candidate=channel.lastHypothesis;channel.lastHypothesis='';
+    const note=channel.review.finish();
+    if(note || (candidate && authoritative.trim() && candidate.length>authoritative.trim().length && onReview && earlyEndpoint())){
+      let pcm;
+      if(!audioOverflow && audioLength){
+        pcm=new Float32Array(audioLength);let at=0;
+        for(const frame of audio){pcm.set(frame,at);at+=frame.length;}
+      }
+      onReview?.(note,pcm,authoritative.trim(),candidate);
+    }
+    preVoice=[];audio=[];audioLength=0;audioOverflow=false;authoritative='';
+  }
   const report=()=>recordAudioUsage(metricId,{capturedSeconds:capturedSamples/16000,sentSeconds:sentSamples/16000,reconnections,usageReports});
   let delayed=false,watchdog,stopTask,closed=false,finishing=false,failureSent=false,lastText=now(),lastVoice=0,firstFrame=0;
   const fail=message=>{if(closed||finishing||failureSent)return;failureSent=true;for(const c of channels)c.assembler.flush();report();onError(new Error(message));};
@@ -41,9 +55,12 @@ export async function createGoogleLive({onUpdate,onFinal,onDiscard,onTurnComplet
           if(message.error){setupFailure();return;}
           if(message.sessionResumptionUpdate){const u=message.sessionResumptionUpdate;channel.canResume=Boolean(u.resumable&&u.newHandle);if(channel.canResume)channel.resumeHandle=u.newHandle;if(channel.renewRequested&&channel.canResume)void renew(channel);}
           if(message.usageMetadata){usageReports++;report();}
-          if(message.serverContent){const c=message.serverContent;if(c.inputTranscription?.text||c.interimInputTranscription?.text||c.outputTranscription?.text){lastText=now();health.response();if(delayed){delayed=false;onStatus('');}}channel.review.observe(c);channel.assembler.receive(c);if(c.turnComplete || c.inputTranscription?.finished){
-            channel.endObserved=true;channel.assembler.flush();onTurnComplete?.();
-            const note=channel.review.finish();if(note)onReview?.(note);
+          if(message.serverContent){const c=message.serverContent;if(c.inputTranscription?.text||c.interimInputTranscription?.text||c.outputTranscription?.text){lastText=now();health.response();if(delayed){delayed=false;onStatus('');}}if(c.inputTranscription?.text)authoritative=(authoritative+" "+c.inputTranscription.text).slice(-6000);if(c.interimInputTranscription?.text)channel.lastHypothesis=(authoritative+' '+c.interimInputTranscription.text).trim().slice(-6000);channel.review.observe(c);channel.assembler.receive(c);
+          if(!finishing && capturedSamples>0 && !channel.endpointPending && earlyEndpoint() && sentenceBoundary(c.interimInputTranscription?.text || '')){
+            channel.endpointPending=true;endAudio();
+          }if(c.turnComplete || c.inputTranscription?.finished){
+            channel.endpointPending=false;channel.endObserved=true;channel.assembler.flush();onTurnComplete?.();
+            finishReview(channel);
             health.response();if(delayed){delayed=false;onStatus('');}
           }}
           if(message.goAway){channel.renewRequested=true;const ms=Math.max(1000,(parseFloat(message.goAway.timeLeft)||20)*1000-2000);clearTimeout(channel.renewTimer);channel.renewTimer=setTimeout(()=>void renew(channel,!channel.canResume),ms);if(channel.canResume)void renew(channel);else if(channel.assembler.idle)void renew(channel,true);}
@@ -57,7 +74,7 @@ export async function createGoogleLive({onUpdate,onFinal,onDiscard,onTurnComplet
     if(closed||finishing||channel.reconnecting||!fresh&&!channel.canResume)return;
     channel.reconnects=channel.reconnects.filter(at=>performance.now()-at<60000);
     if(channel.reconnects.length>=2){fail('음성 연결이 반복해서 끊겨 전송을 멈췄어요. 네트워크를 확인해 주세요.');return;}
-    channel.reconnects.push(performance.now());reconnections++;channel.reconnecting=true;onStatus('음성 연결을 복구하고 있어요.');channel.renewRequested=false;clearTimeout(channel.renewTimer);channel.socket.close();if(fresh){channel.assembler.flush();channel.resumeHandle=undefined;channel.buffer.push(...preRoll);}
+    channel.reconnects.push(performance.now());reconnections++;channel.reconnecting=true;onStatus('음성 연결을 복구하고 있어요.');channel.renewRequested=false;clearTimeout(channel.renewTimer);channel.socket.close();if(fresh){channel.review.finish();channel.lastHypothesis='';preVoice=[];audio=[];audioLength=0;audioOverflow=false;authoritative='';channel.assembler.flush();channel.resumeHandle=undefined;channel.buffer.push(...preRoll);}
     try {await connect(channel);if(closed)return;for(const message of channel.buffer){channel.socket.send(message);const data=JSON.parse(message).realtimeInput?.audio?.data;if(data)sentSamples+=atob(data).length/2;}channel.buffer.length=0;channel.reconnecting=false;health.response();onStatus(fresh?'음성 연결을 복구했어요. 끊긴 구간의 원문을 확인해 주세요.':'');}
     catch{channel.buffer.length=0;channel.reconnecting=false;fail('음성 연결을 갱신하지 못했어요. 표시된 원문은 남아 있으니 다시 시작해 주세요.');}
   }
@@ -89,9 +106,17 @@ export async function createGoogleLive({onUpdate,onFinal,onDiscard,onTurnComplet
   const endAudio=()=>{for(const c of channels){const message=JSON.stringify({realtimeInput:{audioStreamEnd:true}});if(c.reconnecting)c.buffer.push(message);else if(c.socket.readyState===1)c.socket.send(message);}};
   // Keep the PCM timeline continuous so server VAD sees natural pauses.
   const framer=createPCMFramer(pcm=>{
-    capturedSamples+=pcm.length;
-    send(pcm);
     const rms=Math.sqrt(pcm.reduce((sum,value)=>sum+value*value,0)/Math.max(1,pcm.length));
+    if(earlyEndpoint() && !audioOverflow){
+      if(!audioLength && rms<.003){
+        preVoice.push(pcm);if(preVoice.length>8)preVoice.shift();
+      }else{
+        if(!audioLength){audio=preVoice;audioLength=audio.reduce((n,frame)=>n+frame.length,0);preVoice=[];}
+        if(audioLength+pcm.length<=192000){audio.push(pcm);audioLength+=pcm.length;}
+        else {audioOverflow=true;audio=[];audioLength=0;}
+      }
+    }
+    capturedSamples+=pcm.length;send(pcm);
     if(rms>=.003){lastVoice=now();health.voice();}
   },320);
   watchdog=scheduleWatch(()=>{
@@ -112,7 +137,7 @@ export async function createGoogleLive({onUpdate,onFinal,onDiscard,onTurnComplet
           await pause(100);
           if(n>=6 && channels.every(c=>c.endObserved && c.assembler.idle))break;
         }
-        for(const channel of channels){channel.assembler.flush();const note=channel.review.finish();if(note)onReview?.(note);}
+        for(const channel of channels){channel.assembler.flush();finishReview(channel);}
       }
       abort();signal?.removeEventListener('abort',abort);
     })();return stopTask;
