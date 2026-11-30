@@ -1,4 +1,4 @@
-import {createOverlapSeparator,missingVoiceIndex,separatedInsertion,sharedTail,checkedDollarAmount,speechOnset,moneyCorrection,reviewedMoneyRow} from './overlap-separation.mjs';
+import {repeatedOpening,createOverlapSeparator,missingVoiceIndex,separatedInsertion,sharedTail,checkedDollarAmount,speechOnset,moneyCorrection,reviewedMoneyRow} from './overlap-separation.mjs';
 import {sentenceBoundary} from './streaming-transcript.mjs';
 import { createRecordIndex, unchangedRecord, createInputActivityPublisher, createLatestCheckpointWriter } from './meeting-state.mjs';
 import { createTranslationGroups, TRANSLATION_PACING } from './translation-groups.mjs';
@@ -839,23 +839,31 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
               }
               if(anchors.length>1 && !closeOnsets)return;
               const missing=missingVoiceIndex(original,voices);
-              if(missing<0 || !valid())return;
-              let check;
-              if(/\b(?:budget|cost|price|payment|fee|amount)\b/i.test(voices[missing]) && /\d/.test(voices[missing]) && !/[$€£¥]|dollars?|euros?|pounds?|won|yen/i.test(voices[missing])){
-                const tails=[.65,.9].map(seconds=>sharedTail(pcm,stems[missing],seconds));
-                if(tails.every(Boolean)){
-                  const [a,b]=await Promise.all(tails.map(tail=>listen(tail)));
-                  const amount=checkedDollarAmount(voices[missing],a,b);
-                  if(amount){voices[missing]=amount;check=amount;}
+              if(!valid())return;
+              if(missing<0){
+                const originals=anchors.map(row=>row.original);
+                if(!repeatedOpening(originals,voices,voices[0]))return;
+                const opening=repeatedOpening(originals,voices,await listen(stems[0]));
+                if(!opening || !valid())return;
+                parts={before:[opening],after:[]};
+              }else{
+                let check;
+                if(/\b(?:budget|cost|price|payment|fee|amount)\b/i.test(voices[missing]) && /\d/.test(voices[missing]) && !/[$€£¥]|dollars?|euros?|pounds?|won|yen/i.test(voices[missing])){
+                  const tails=[.65,.9].map(seconds=>sharedTail(pcm,stems[missing],seconds));
+                  if(tails.every(Boolean)){
+                    const [a,b]=await Promise.all(tails.map(tail=>listen(tail)));
+                    const amount=checkedDollarAmount(voices[missing],a,b);
+                    if(amount){voices[missing]=amount;check=amount;}
+                  }
                 }
-              }
-              check ||= await listen(stems[missing]);
-              parts=separatedInsertion(original,voices,check);
-              if(parts){
-                separatedAfterFirst=Boolean(parts.after.length);
-                const extra=voices[missing].trim().toLowerCase();
-                if(historyRef.current.records.some(r=>r.id!==noteId &&
-                  Math.abs(r.createdAt-anchors[0].createdAt)<8000 && r.original.trim().toLowerCase()===extra))return;
+                check ||= await listen(stems[missing]);
+                parts=separatedInsertion(original,voices,check);
+                if(parts){
+                  separatedAfterFirst=Boolean(parts.after.length);
+                  const extra=voices[missing].trim().toLowerCase();
+                  if(historyRef.current.records.some(r=>r.id!==noteId &&
+                    Math.abs(r.createdAt-anchors[0].createdAt)<8000 && r.original.trim().toLowerCase()===extra))return;
+                }
               }
             }
             if(!valid()||!parts)return;

@@ -41,3 +41,12 @@ test('recover price and next sentence only when the captured prefix and both rep
   assert.equal(reviewedMoneyRow(merged,replay,extra),null);
   assert.deepEqual(reviewedMoneyRow({original:extra.replace('15','16')},replay,replay),{original:extra});
 });
+
+import {repeatedOpening} from '../src/overlap-separation.mjs';
+test('recover the first occurrence when the earlier stem says the closing sentence twice',()=>{
+  const twice=anchor+' '+anchor, rows=[extra,anchor];
+  assert.equal(repeatedOpening(rows,[twice,'The budget is 15,000.'],twice),anchor);
+  assert.equal(repeatedOpening(rows,[twice,'The budget is 16,000.'],twice),'');
+  assert.equal(repeatedOpening(rows,[twice,extra],anchor),'');
+  assert.equal(repeatedOpening(rows,[extra,twice],twice),'');
+});

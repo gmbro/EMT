@@ -138,3 +138,19 @@ export function reviewedMoneyRow(row,first,second){
   }
   return null;
 }
+
+export function repeatedOpening(rows, voices, confirmation){
+  if(rows.length!==2 || voices.length!==2)return '';
+  const [anchor,ending]=rows;
+  if(key(anchor)===key(ending))return '';
+  const twice=sentences(voices[0]);
+  if(twice.length!==2 || twice.some(s=>key(s)!==key(ending)) ||
+     key(voices[0])!==key(confirmation))return '';
+  // The other stem must corroborate the existing row. A dropped currency
+  // word can match a known amount here because that row is never edited.
+  const other=pricePhrase(voices[1]),known=pricePhrase(anchor);
+  const same=key(voices[1])===key(anchor) || (other && known && known.dollars &&
+    !other.dollars && known.frame===other.frame && known.value===other.value &&
+    !/[€£¥]|euros?|pounds?|yen|won/i.test(voices[1]));
+  return same?twice[0]:'';
+}
