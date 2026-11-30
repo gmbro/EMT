@@ -143,3 +143,40 @@ test('a provider without turn-end events commits stable text after a short settl
   f.quiet(50); assert.equal(f.finals.length, 1);
   assert.match(f.finals[0].original, /late final words/);
 });
+
+test('realtime dispatches the first confirmed sentence immediately with or without a speaker', () => {
+  for (const speakerId of ['', 'A']) {
+    const f = fixture('realtime'); f.voice();
+    const row = f.source('We approved the contract.', { speakerId });
+    f.groups.update({ ...row, sourcePending: true });
+    assert.equal(f.finals.length, 0);
+    f.groups.final({ ...row, original: 'We have not approved the contract.' });
+    assert.deepEqual(f.finals.map(r => [r.original,r.speakerId]), [['We have not approved the contract.',speakerId]]);
+    f.groups.sourceEnd(); f.quiet(3000);
+    assert.equal(f.finals.length, 1);
+  }
+});
+test('realtime keeps an unfinished clause until endpoint or short quiet and retains the authoritative tail', () => {
+  const f = fixture('realtime'); f.voice();
+  f.groups.final(f.source('The budget is not')); f.quiet(700);
+  assert.equal(f.finals.length, 0);
+  f.voice(); f.groups.final(f.source('fifty thousand')); f.quiet(750);
+  assert.equal(f.finals[0].original, 'The budget is not fifty thousand');
+  f.voice(); f.groups.final(f.source('Please confirm')); f.groups.sourceEnd();
+  assert.equal(f.finals[1].original, 'Please confirm');
+});
+test('a corrected speaker label separates a prior confirmed clause without duplicating a hypothesis', () => {
+  const f = fixture('realtime'); f.voice();
+  f.groups.final(f.source('My proposal', { speakerId: 'A' }));
+  const next=f.source('The revised budget', { speakerId: 'A' });
+  f.groups.update(next);
+  f.groups.final({ ...next, speakerId:'B', original:'The revised budget is lower.' });
+  assert.deepEqual(f.finals.map(r=>[r.speakerId,r.original]),[['A','My proposal'],['B','The revised budget is lower.']]);
+});
+test('realtime dispatches long authoritative speech even without punctuation, speaker labels or silence', () => {
+  const f=fixture('realtime'); f.voice();
+  const phrase='We need to review the budget together';
+  for(let i=0;i<7;i++)f.groups.final(f.source(phrase));
+  assert.equal(f.finals.length,1);
+  assert.equal(f.finals[0].original,Array(7).fill(phrase).join(' '));
+});

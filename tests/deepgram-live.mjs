@@ -21,7 +21,9 @@ test('interim becomes the first final row, repeated finals do not duplicate spea
   const live=await createDeepgramLive({Socket,diarize:true,onDiscard:id=>rows.delete(id),onUpdate:r=>rows.set(r.id,r),onFinal:r=>finals.push(r),onStatus:()=>{},onError:assert.fail,allocateSpeaker:()=>String.fromCharCode(65+speaker++)});
   try{
     const emit=final=>ws.onmessage({data:JSON.stringify({type:'Results',is_final:final,start:0,duration:1,channel:{alternatives:[{transcript:'Yes 네',words:[{word:'Yes',speaker:0},{word:'네',speaker:1}]}]}})});
-    emit(false);emit(true);emit(true);
+    emit(false);
+    assert.deepEqual([...rows.values()].map(r=>[r.original,r.speakerId]),[['Yes 네','']]);
+    emit(true);emit(true);
     assert.equal(rows.size,2);assert.deepEqual(finals.map(r=>[r.original,r.speakerId]),[['Yes','A'],['네','B']]);
     const publish=(transcript,is_final)=>ws.onmessage({data:JSON.stringify({type:'Results',start:2,duration:1,is_final,channel:{alternatives:[{transcript}]}})});
     publish('Maybe',false);

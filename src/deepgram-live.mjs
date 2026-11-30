@@ -54,7 +54,7 @@ export async function createDeepgramLive({onUpdate,onFinal,onDiscard,onTurnCompl
       if(timedOut){timedOut=false;onStatus('');}
     }
     const groups=speakerSegments(alt,language);
-    if(result.is_final){
+    if(result.is_final && Number.isFinite(result.start) && Number.isFinite(result.duration)){
       const key=result.start+':'+result.duration;
       if(seen.has(key))return;
       seen.add(key);
@@ -69,7 +69,12 @@ export async function createDeepgramLive({onUpdate,onFinal,onDiscard,onTurnCompl
       for(const group of groups)publish(group,false);
       if(result.speech_final)onTurnComplete?.();
     }else{
-      publish(groups[0],true);
+      const first = groups[0];
+      publish(groups.length === 1 ? first : {
+        original: groups.map(group => group.original).join(' '),
+        language: first.language,
+        speaker: groups.every(group => group.speaker === first.speaker) ? first.speaker : null,
+      }, true);
     }
   }
   function dispose(){

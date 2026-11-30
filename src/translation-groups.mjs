@@ -1,6 +1,6 @@
 import { sentenceBoundary } from './streaming-transcript.mjs';
 
-export const TRANSLATION_PACING = ['paragraph', 'after-speech'];
+export const TRANSLATION_PACING = ['realtime', 'paragraph', 'after-speech'];
 export const TRANSLATION_SILENCE_MS = 3000;
 export const PARAGRAPH_MAX_MS = 25000;
 
@@ -21,7 +21,7 @@ function sentencePrefix(text, count) {
 // Source captions arrive immediately. Only authoritative text crosses a
 // translation boundary. Provider final chunks do not end a whole speech.
 export function createTranslationGroups({
-  mode = 'paragraph', onUpdate, onFinal, onDiscard = () => {},
+  mode = 'realtime', onUpdate, onFinal, onDiscard = () => {},
   requestFinalize = () => {}, id = () => crypto.randomUUID(),
 }) {
   let group = null, stable = '', drafts = new Map(), audioMs = 0;
@@ -78,8 +78,26 @@ export function createTranslationGroups({
     finalizeRequested = true;
     requestFinalize();
   }
-  function evaluate() {
+  function evaluate(checkText = true) {
     if (!group || disposed) return;
+    if (mode === 'realtime') {
+      // Confirmed sentences can leave immediately, even while a speaker label is pending.
+      const boundary = checkText && sentenceBoundary(stable);
+      if (boundary) {
+        let end = boundary, next;
+        while ((next = sentenceBoundary(stable.slice(end)))) end += next;
+        complete(stable.slice(0, end), stable.slice(end));
+      }
+      // Google emits authoritative clause finals; long unpunctuated provider
+      // finals must also progress during a single continuous speaker turn.
+      if (checkText && stable && !drafts.size && (/[,;]$/u.test(stable) && group.speechModel === 'transcribe' ||
+          stable.split(/\s+/u).length >= 45)) complete(stable);
+      if (group && (sourceEnded || (heardVoice && quietMs >= 750))) {
+        if (!drafts.size) flush();
+        else if (!sourceEnded) requestSourceFinal();
+      }
+      return;
+    }
     if (mode === 'paragraph') {
       // With a known speaker, individual sentences are useful reading units.
       let boundary = sentencePrefix(stable, group.speakerId ? 1 : 3);
@@ -101,17 +119,17 @@ export function createTranslationGroups({
     }
   }
   function ensureGroup(source) {
-    // A language correction of the same hypothesis replaces that hypothesis.
-    // It must not leave an invented English fragment in the saved transcript.
-    if (group && group.language !== source.language && drafts.has(source.id)) {
-      drafts.delete(source.id);
-      if (stable) complete(stable);
-      else group.language = source.language;
-    }
     const changedLanguage = group && group.language !== source.language;
     const changedSpeaker = group?.speakerId && source.speakerId && group.speakerId !== source.speakerId;
-    if (changedLanguage || mode === 'paragraph' && changedSpeaker && !drafts.has(source.id)) flush({ includeDrafts: true });
-    else if (changedSpeaker && mode === 'after-speech') {
+    if (changedLanguage || (changedSpeaker && mode !== 'after-speech')) {
+      if (drafts.delete(source.id)) {
+        if (stable) complete(stable);
+        else {
+          group.language = source.language;
+          group.speakerId = source.speakerId;
+        }
+      } else flush({ includeDrafts: true });
+    } else if (changedSpeaker) {
       group.speakerId = '';
       group.mixedSpeakers = true;
     }
@@ -159,7 +177,7 @@ export function createTranslationGroups({
         audioMs += duration;
         if (rms >= .003) { heardVoice = true; quietMs = 0; sourceEnded = false; }
         else if (heardVoice) quietMs += duration;
-        evaluate();
+        evaluate(false);
       }
     },
     sourceEnd() { if (!disposed) { sourceEnded = true; evaluate(); } },

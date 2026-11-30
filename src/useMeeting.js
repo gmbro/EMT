@@ -56,8 +56,8 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
   },[]);
   const displayOptions=useRef({transcribeOnly,guidesEnabled});displayOptions.current={transcribeOnly,guidesEnabled};
   const [translationPacing, setTranslationPacing] = useState(() => {
-    try { const saved = localStorage.getItem('emt-translation-pacing'); return TRANSLATION_PACING.includes(saved) ? saved : 'paragraph'; }
-    catch { return 'paragraph'; }
+    try { const saved = localStorage.getItem('emt-translation-pacing'); return TRANSLATION_PACING.includes(saved) ? saved : 'realtime'; }
+    catch { return 'realtime'; }
   });
   const translationPacingRef = useRef(translationPacing);
   const liveGrouping = useRef(null);
@@ -493,6 +493,11 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
           }
           showOriginal(result.text);
           updateRecord(record.id, { status: 'translating' });
+          if(record.sourcePending || record.language==='ko-KR' || displayOptions.current.transcribeOnly){
+            preview?.controller.abort();
+            previewTasks.current.delete(record.id);
+            previewContexts.current.delete(record.id);
+          }
           queueTranslation(record, currentEngine, session);
         } catch (failure) {
           if (session !== epoch.current || !alive.current) return;
@@ -603,25 +608,26 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
   }
 
   function previewLive(record, currentEngine, session) {
-    if(displayOptions.current.transcribeOnly || record.translationBatch)return;
+    if(displayOptions.current.transcribeOnly || record.translationPacing!=='realtime')return;
+    if(record.original.trim().split(/\s+/u).length<4 || previewTasks.current.has(record.id))return;
     if(record.language!=='en-US'||!record.sourcePending||/[가-힣]/u.test(record.original)||!canStartPreview(record.original))return;
     livePreviewRunner.current ||= createLatestTaskRunner({delay:0,canRun:()=>translationJobs.current.size<2,
       run:async(task,emit)=>{
         if(task.session!==epoch.current)return;
         const row=findRecord(task.id);
-        if(!row?.sourcePending)return;
+        if(!row?.sourcePending || row.translationPacing!=='realtime' || displayOptions.current.transcribeOnly ||
+           !canPublishPreview(row.original,task.text))return;
         const previous=previewTasks.current.get(task.id);
-        if(previous?.glossary===task.glossary && !needsPreview(previous.text,task.text))return;
+        if(previous)return;
         const controller=new AbortController();livePreviewAbort.current=controller;
         const promise=task.engine.translateDraft(task.text,'en-US',{signal:controller.signal,onText:emit,context:task.context,glossary:task.glossary});
-        previewTasks.current.set(task.id,{text:task.text,glossary:task.glossary,promise});
+        previewTasks.current.set(task.id,{text:task.text,glossary:task.glossary,promise,controller});
         try{return await promise;}
-        catch(error){if(previewTasks.current.get(task.id)?.promise===promise)previewTasks.current.delete(task.id);throw error;}
         finally{if(livePreviewAbort.current===controller)livePreviewAbort.current=null;}
       },
       publish:(text,task)=>{
         const row=findRecord(task.id);
-        if(alive.current&&task.session===epoch.current&&row && (row.sourcePending ? canPublishPreview(row.original,task.text) : row.status==='translating'&&glossaryRef.current===task.glossary&&canPublishPreview(row.original,task.text))&&typeof text==='string')updateRecord(task.id,{translation:text,firstTranslationAfterCaptureMs:row.firstTranslationAfterCaptureMs??Math.round(performance.now()-row.captureStartedAt)});
+        if(alive.current&&task.session===epoch.current&&row?.translationPacing==='realtime'&&!displayOptions.current.transcribeOnly&&glossaryRef.current===task.glossary&&(row.sourcePending||row.status==='translating'&&row.original===task.text)&&canPublishPreview(row.original,task.text)&&typeof text==='string')updateRecord(task.id,{translation:text,firstTranslationAfterCaptureMs:row.firstTranslationAfterCaptureMs??Math.round(performance.now()-row.captureStartedAt)});
       },onError:()=>{},
     });
     livePreviewRunner.current.submit({id:record.id,text:record.original,context:stableContext(record),glossary:glossaryRef.current,engine:currentEngine,session});
@@ -637,8 +643,7 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
     const handlers = {
         onDiscard: id => {
           if (session !== epoch.current || !alive.current) return;
-          livePreviewRunner.current?.invalidate();
-          livePreviewAbort.current?.abort();
+          previewTasks.current.get(id)?.controller.abort();
           previewTasks.current.delete(id);
           previewContexts.current.delete(id);
           mutateHistory(rows => rows.filter(row => row.id !== id));
@@ -647,15 +652,14 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
           if (session !== epoch.current || !alive.current) return;
           record={...record,sample:samplePreviewToken.current!==null};
           const previous=findRecord(record.id);
-          if(previous && previous.language!==record.language){livePreviewRunner.current?.invalidate();livePreviewAbort.current?.abort();draftTranslator.current.clear();}
+          if(previous && previous.language!==record.language)draftTranslator.current.clear();
           const requested=previewTasks.current.get(record.id);
           // Revisions (e.g. added negation) supersede an in-flight draft.
           // Suffix growth keeps its stream alive so continuous speech cannot
           // starve translation and does not cause a new paid call per token.
-          if(requested && !canPublishPreview(record.original,requested.text)){
-            livePreviewAbort.current?.abort();livePreviewRunner.current?.invalidate();
-          }
-          const update = { ...record,captureStartedAt:captureClock.current,firstSourceAfterCaptureMs:previous?.firstSourceAfterCaptureMs??Math.round(performance.now()-captureClock.current), translation: record.language === 'ko-KR' ? '' : previous?.translation || record.translation, status: record.sourcePending ? 'recognizing' : record.language === 'ko-KR' ? 'recognizing' : 'translating', error: '' };
+          const stalePreview=requested && (record.language!=='en-US'||record.translationPacing!=='realtime'||!canPublishPreview(record.original,requested.text));
+          if(stalePreview)requested.controller.abort();
+          const update = { ...record,captureStartedAt:captureClock.current,firstSourceAfterCaptureMs:previous?.firstSourceAfterCaptureMs??Math.round(performance.now()-captureClock.current), translation: record.language === 'ko-KR' || stalePreview ? '' : previous?.translation || record.translation, status: record.sourcePending ? 'recognizing' : record.language === 'ko-KR' ? 'recognizing' : 'translating', error: '' };
           if (findRecord(record.id)) updateRecord(record.id, update);
           else appendRecord(update);
           previewLive(record,currentEngine,session);
@@ -663,7 +667,7 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
         onFinal: record => {
           if (session !== epoch.current || !alive.current) return;
           const preview=previewTasks.current.get(record.id);
-          if(preview && (glossaryRef.current!==preview.glossary || !canPublishPreview(record.original,preview.text))){livePreviewAbort.current?.abort();livePreviewRunner.current?.invalidate();}
+          if(preview && (glossaryRef.current!==preview.glossary || record.original!==preview.text))preview.controller.abort();
           record={...record,sample:samplePreviewToken.current!==null};
           const previous=findRecord(record.id);
           updateRecord(record.id, { ...record, translation: record.language === 'ko-KR' ? '' : previous?.translation || '', status: record.language === 'ko-KR' ? 'complete' : 'translating' });

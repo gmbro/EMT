@@ -108,6 +108,9 @@ const TranscriptTurn=React.memo(function TranscriptTurn({speaker,rows,detected,f
  </article>;
 });
 
+const pacingOptions = [['realtime','실시간'],['paragraph','문단 나누기'],['after-speech','다 말하고 번역하기']];
+const mobileViews = [['record','회의록'],['speech','내 발언'],['guide','답변 가이드'],['summary','요약']];
+
 const LiveTranscript=React.memo(function LiveTranscript({meeting,mode,size,copy,edit,search,onEnableTranslation}){
  const area=useRef(null), [follow,setFollow]=useState(true), baseline=useRef(null),followFrame=useRef(null),userScrolling=useRef(0);
  const [speakerRows,setSpeakerRows]=useState(null);
@@ -118,8 +121,7 @@ const LiveTranscript=React.memo(function LiveTranscript({meeting,mode,size,copy,
  const focusSpeaker=React.useCallback(id=>{
    setFocused(id);
    setFollow(true);
-   if(id && mode==='transcript')onEnableTranslation();
- },[mode,onEnableTranslation]);
+ },[]);
  const latestTranslation=visible.findLast(row=>row.translation?.trim())?.translation;
  const view=useRef(null);
  if(!view.current)view.current=createTranscriptView();
@@ -136,6 +138,12 @@ const LiveTranscript=React.memo(function LiveTranscript({meeting,mode,size,copy,
      if(followRef.current&&element)element.scrollTop=element.scrollHeight;
    });
  },[]);
+ useEffect(()=>{
+   if(!area.current||!window.ResizeObserver)return;
+   const observer=new ResizeObserver(()=>{if(followRef.current)queueFollow();});
+   observer.observe(area.current);
+   return ()=>observer.disconnect();
+ },[queueFollow]);
  const markUserScroll=()=>{
    mountAnchor.current=null;userScrolling.current=performance.now()+600;
    if(followFrame.current!==null){cancelAnimationFrame(followFrame.current);followFrame.current=null;}
@@ -181,8 +189,9 @@ const LiveTranscript=React.memo(function LiveTranscript({meeting,mode,size,copy,
  },[groups,follow,size,mountWindow.start,queueFollow]);
  return <section className="live-sheet turn-sheet" aria-label="실시간 회의 기록">
  <header className="turn-heading"><strong>실시간 회의 기록</strong><div className="translation-pacing" role="group" aria-label="번역 단위">
- {[["paragraph","문단 나누기"],["after-speech","다 말하고 번역하기"]].map(([value,label])=><button type="button" key={value} aria-pressed={meeting.translationPacing===value} onClick={()=>meeting.changeTranslationPacing(value)}>{label}</button>)}
- <small role="status">{mode==='transcript'?'번역을 켜면 적용됩니다':meeting.translationPacing==='after-speech'?'3초간 말이 없으면 번역':detected?'화자별 1문장 · 25초 기준':'기본 3문장 · 25초 기준'}</small></div>{(detected||speakers.length>0)&&<label>표시할 화자 <select aria-label="표시할 화자" value={focused} onChange={e=>focusSpeaker(e.target.value)}><option value="">전체 화자</option>{Array.from(new Set([...speakers,...(focused?[focused]:[])])).map(id=><option key={id} value={id}>화자 {id}만</option>)}</select></label>}<div>{mode==='transcript'&&<button onClick={onEnableTranslation}>번역 켜기</button>}<button onClick={()=>copy(visible.map(r=>r.original).join('\n'))}>원문 복사</button><button onClick={()=>copy(visible.map(r=>r.translation).filter(Boolean).join('\n'))}>번역 복사</button></div></header>
+ {pacingOptions.map(([value,label])=><button type="button" key={value} aria-pressed={meeting.translationPacing===value} onClick={()=>meeting.changeTranslationPacing(value)}>{label}</button>)}
+ <select className="mobile-pacing" aria-label="번역 단위" value={meeting.translationPacing} onChange={event=>meeting.changeTranslationPacing(event.target.value)}>{pacingOptions.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select>
+ <small role="status">{mode==='transcript'?'번역을 켜면 적용됩니다':meeting.translationPacing==='realtime'?'말하는 동안 번역':meeting.translationPacing==='after-speech'?'3초간 말이 없으면 번역':detected?'화자별 1문장 · 25초 기준':'기본 3문장 · 25초 기준'}</small></div>{(detected||speakers.length>0)&&<label>표시할 화자 <select aria-label="표시할 화자" value={focused} onChange={e=>focusSpeaker(e.target.value)}><option value="">전체 화자</option>{Array.from(new Set([...speakers,...(focused?[focused]:[])])).map(id=><option key={id} value={id}>화자 {id}만</option>)}</select></label>}<div>{mode==='transcript'&&<button onClick={onEnableTranslation}>번역 켜기</button>}<button onClick={()=>copy(visible.map(r=>r.original).join('\n'))}>원문 복사</button><button onClick={()=>copy(visible.map(r=>r.translation).filter(Boolean).join('\n'))}>번역 복사</button></div></header>
  <div className="turn-scroll" ref={area} role="region" aria-label="누적 원문과 번역" tabIndex={0} onWheel={markUserScroll} onTouchMove={markUserScroll} onPointerDown={markUserScroll} onKeyDown={markUserScroll} onScroll={e=>{
    const el=e.currentTarget, near=el.scrollHeight-el.scrollTop-el.clientHeight<32;
    // Progressive insertion and content-visibility can emit delayed scrolls
@@ -194,7 +203,7 @@ const LiveTranscript=React.memo(function LiveTranscript({meeting,mode,size,copy,
  }}>
  {!groups.length&&<p>{search?'일치하는 기록이 없습니다':'첫 발언을 기다리고 있습니다.'}</p>}
  {mountedGroups.map(({speaker,rows})=><TranscriptTurn key={rows[0].id} speaker={speaker} rows={rows} detected={detected} focused={focused} ready={meeting.ready} onEdit={edit} onRetry={meeting.retryRecord} onSpeakerRows={setSpeakerRows} onFocus={focusSpeaker}/>) }</div>
- {mode==='translate'&&latestTranslation&&<div className="pinned-translation"><small>최근 번역</small><p lang="ko">{latestTranslation}</p></div>}
+ {mode==='translate'&&latestTranslation&&<div className="pinned-translation" data-following={follow}><small>최근 번역</small><p lang="ko">{latestTranslation}</p></div>}
  {speakerRows&&<SpeakerEditor rows={speakerRows} meeting={meeting} onClose={()=>setSpeakerRows(null)}/>}
  {!follow&&<button className="follow-button" onClick={()=>setFollow(true)}>{baseline.current!==meeting.records?'새 발언 있음 · ':''}실시간으로 이동</button>}</section>;
 });
@@ -220,6 +229,15 @@ function App(){
  useEffect(()=>{if(pendingStart&&meeting.ready&&!busy){setPendingStart(false);void meeting.start();}else if(pendingStart&&meeting.error&&!meeting.preparing)setPendingStart(false);},[pendingStart,meeting.ready,busy,meeting.error]);
  const [summaryOpen,setSummaryOpen]=useState(false),[finishing,setFinishing]=useState(false);
  const [toolTab,setToolTab]=useState('speech');
+ const [mobileView,setMobileView]=useState('record');
+ useEffect(()=>setMobileView('record'),[meeting.activeSessionId,screen]);
+ const selectMobileView=value=>{
+   setMobileView(value);
+   if(value==='record')return;
+   if(value==='speech')setSpeechVisible(true);
+   if(value==='guide')setGuideVisible(true);
+   setToolTab(value);
+ };
  const summary=React.useMemo(()=>ended?meetingSummary(meeting.records):'',[ended,meeting.records]);
  const copy=React.useCallback(async text=>{try{await navigator.clipboard.writeText(text);notify('복사했습니다');}catch{notify('복사 권한을 확인해 주세요');}},[notify]);
  const meetingActions=useRef(meeting);meetingActions.current=meeting;
@@ -289,13 +307,16 @@ function App(){
  {(pendingStart||meeting.starting)&&<div className="recording-loading" role="status"><LoaderCircle className="spin" size={20}/><strong>받아쓰기 연결 중</strong><span>마이크 또는 탭 오디오 권한을 확인해 주세요.</span></div>}
  <header className="live-top"><span>{new Date(meeting.activeSessionDate).toLocaleDateString('ko-KR')} · {meeting.records.length}개 발화</span><span role="status">{meeting.preparing||meeting.starting?'연결 중':meeting.stopping?'마무리 중':meeting.listening?(meeting.level>0.01?'음성 입력 중':'음성 입력 대기 중'):ended?'회의 종료됨':'일시정지'} {meeting.elapsed>0&&formatTime(meeting.elapsed)} {meeting.pending>0&&`· ${meeting.pending}건 처리 중`}</span><input aria-label="회의 기록 검색" placeholder="기록 검색" value={search} onChange={e=>setSearch(e.target.value)}/></header>
  {(meeting.error||meeting.storageError)&&<div role="alert" className="live-error">{meeting.error||meeting.storageError}<button onClick={resume} disabled={busy}>다시 연결</button></div>}
- <div className="meeting-workspace">
+ <nav className="mobile-views" aria-label="회의 화면 선택">
+ {mobileViews.map(([value,label])=><button key={value} aria-pressed={mobileView===value} onClick={()=>selectMobileView(value)}>{label}</button>)}
+ </nav>
+ <div className="meeting-workspace" data-view={mobileView}>
  <LiveTranscript key={meeting.activeSessionId} meeting={transcriptMeeting} mode={mode} size={size} copy={copy} edit={setEditing} search={search} onEnableTranslation={enableTranslation}/>
 
  <aside aria-label="회의 발언 도구" className="meeting-tools" data-tab={toolTab==='speech'&&!speechVisible?(guideVisible?'guide':'summary'):toolTab==='guide'&&!guideVisible?(speechVisible?'speech':'summary'):toolTab}>
  <nav className="tool-tabs" aria-label="회의 도구 선택">{speechVisible&&<button onClick={()=>setToolTab('speech')}>내 발언</button>}{guideVisible&&<button onClick={()=>setToolTab('guide')}>추천 답변</button>}<button onClick={()=>setToolTab('summary')}>회의 요약</button></nav>
- {speechVisible&&<section className="compact-speech"><header><strong>내 발언 만들기</strong><button onClick={()=>setSpeechVisible(false)} aria-label="내 발언 만들기 숨기기">숨기기 <X size={12}/></button></header><SpeechComposer text={draft} setText={setDraft} editingSpeech={editingSpeech} setEditingSpeech={setEditingSpeech} meeting={meeting} copy={copy} active={speechVisible} readingSize={size}/></section>}
- {guideVisible&&<section className="compact-guide" aria-label="추천 답변 가이드"><header><strong><Sparkles size={12}/>추천 답변 가이드</strong><div>{meeting.newReplies&&<button onClick={meeting.acceptNewReplies}>새 가이드 보기</button>}<button disabled={!meeting.canSuggest||meeting.replyBusy} onClick={()=>meeting.suggestReplies('비즈니스')}>{meeting.replyBusy?'작성 중…':'새로 제안'}</button><button disabled={!meeting.canSuggest||meeting.replyBusy||!meeting.replies.length} onClick={()=>meeting.suggestReplies('비즈니스',{count:2,alternatives:true})}>대안 보기</button><button aria-pressed={!autoGuides} onClick={()=>setAutoGuides(v=>!v)}>{autoGuides?'자동 갱신 멈춤':'자동 갱신 켜기'}</button><button onClick={()=>setGuideVisible(false)} aria-label="답변 가이드 숨기기">숨기기 <X size={12}/></button></div></header>{meeting.replyError&&<p role="alert">{meeting.replyError}</p>}<div className="compact-replies">{meeting.replies.length?meeting.replies.slice(0,2).map((r,i)=><button className="compact-reply" key={`${i}-${r.en}`} aria-label={`${i+1}번 영어 답변 복사`} onClick={()=>copy(r.en)}><small>{r.sourceAt&&`${new Date(r.sourceAt).toLocaleTimeString('ko-KR')} 발화 기준`}{r.fallback?' · 기본 확인 질문':''}</small><span lang="ko">{r.ko}</span><strong lang="en">{r.en}</strong><Copy size={11}/></button>):<p className="dock-empty">{!autoGuides?'자동 갱신이 꺼져 있어요. 새로 제안을 누르거나 자동 갱신을 켜 주세요.':meeting.replyBusy?'답변 가이드를 작성하고 있어요.':'영어 질문이 확정되면 한국어·영어 답변을 준비합니다.'}</p>}</div></section>}
+ {speechVisible&&<section className="compact-speech"><header><strong>내 발언 만들기</strong><button onClick={()=>{setSpeechVisible(false);setMobileView('record');}} aria-label="내 발언 만들기 숨기기">숨기기 <X size={12}/></button></header><SpeechComposer text={draft} setText={setDraft} editingSpeech={editingSpeech} setEditingSpeech={setEditingSpeech} meeting={meeting} copy={copy} active={speechVisible} readingSize={size}/></section>}
+ {guideVisible&&<section className="compact-guide" aria-label="추천 답변 가이드"><header><strong><Sparkles size={12}/>추천 답변 가이드</strong><div>{meeting.newReplies&&<button onClick={meeting.acceptNewReplies}>새 가이드 보기</button>}<button disabled={!meeting.canSuggest||meeting.replyBusy} onClick={()=>meeting.suggestReplies('비즈니스')}>{meeting.replyBusy?'작성 중…':'새로 제안'}</button><button disabled={!meeting.canSuggest||meeting.replyBusy||!meeting.replies.length} onClick={()=>meeting.suggestReplies('비즈니스',{count:2,alternatives:true})}>대안 보기</button><button aria-pressed={!autoGuides} onClick={()=>setAutoGuides(v=>!v)}>{autoGuides?'자동 갱신 멈춤':'자동 갱신 켜기'}</button><button onClick={()=>{setGuideVisible(false);setMobileView('record');}} aria-label="답변 가이드 숨기기">숨기기 <X size={12}/></button></div></header>{meeting.replyError&&<p role="alert">{meeting.replyError}</p>}<div className="compact-replies">{meeting.replies.length?meeting.replies.slice(0,2).map((r,i)=><button className="compact-reply" key={`${i}-${r.en}`} aria-label={`${i+1}번 영어 답변 복사`} onClick={()=>copy(r.en)}><small>{r.sourceAt&&`${new Date(r.sourceAt).toLocaleTimeString('ko-KR')} 발화 기준`}{r.fallback?' · 기본 확인 질문':''}</small><span lang="ko">{r.ko}</span><strong lang="en">{r.en}</strong><Copy size={11}/></button>):<p className="dock-empty">{!autoGuides?'자동 갱신이 꺼져 있어요. 새로 제안을 누르거나 자동 갱신을 켜 주세요.':meeting.replyBusy?'답변 가이드를 작성하고 있어요.':'영어 질문이 확정되면 한국어·영어 답변을 준비합니다.'}</p>}</div></section>}
 
  <section className="compact-guide meeting-summary"><header><strong>회의 요약</strong>{summary&&<button onClick={()=>setSummaryOpen(true)}>전체 보기</button>}<button disabled={!summary} onClick={()=>copy(summary)}><Copy size={14}/>요약 복사</button></header>
  {summary?<div className="summary-text">{summary}</div>:<p className="dock-empty">{ended?'요약할 주요 안건이 없습니다.':'회의를 종료하면 요약본이 정리됩니다.'}</p>}</section>
