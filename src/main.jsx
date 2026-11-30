@@ -264,12 +264,18 @@ function App(){
      setHomeError('');setHomePrompt(true);
    }else void goHome();
  };
+ const startingFromSetup=useRef(false);
+ useEffect(()=>{
+   if(screen!=='setup')return;
+   const release=meeting.reserveSpeech();
+   return ()=>{if(!startingFromSetup.current)release?.();startingFromSetup.current=false;};
+ },[screen,meeting.language,meeting.speechProvider,meeting.glossary]);
  const newNote=()=>{
    setMode('translate');
    meeting.changeLanguage('en-US');
    setScreen('setup');
  };
- const begin=()=>{if(locked)return;setScreen('live');setEnded(false);setSearch('');void meeting.start({fromRecordButton:true});};
+ const begin=()=>{if(locked)return;startingFromSetup.current=true;setScreen('live');setEnded(false);setSearch('');void meeting.start({fromRecordButton:true});};
  useEffect(()=>{
    if(screen!=='live')return;
    const guard=()=>{if(!history.state?.emtLive)history.pushState({emtLive:true},'');};

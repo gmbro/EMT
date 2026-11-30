@@ -20,6 +20,8 @@ import { translationChunks } from './translation-chunks.mjs';
 import { createReplyScheduler } from './reply-scheduler.mjs';
 import { meetingContext } from './meeting-context.mjs';
 import { usageSummary, subscribeUsage } from './request-metrics.mjs';
+import {translateNative} from './native-translation.mjs';
+import {createSpeechStandby} from './standby-speech.mjs';
 import { createGoogleLive } from './google-live.js';
 
 const refreshKey = 'emt-pending-meeting';
@@ -136,7 +138,7 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
   const samplePreviewToken = useRef(null);
   const stopRef = useRef(null), stopTask = useRef(null), clearing = useRef(false);
   const pendingCapture = useRef(null);
-  const warmLive=useRef(null),warming=useRef(null),captureClock=useRef(0);
+  const warmLive=useRef(null),warming=useRef(null),captureClock=useRef(0),firstVoiceClock=useRef(null);
   const deletingSession = useRef(null), livePreviewRunner = useRef(null), livePreviewAbort = useRef(null), translationPool = useRef(null), draftTranslator=useRef(null);
   draftTranslator.current ||= createDraftTranslator();
   translationPool.current ||= createTaskPool(2);
@@ -426,7 +428,7 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
       let started;
       try {
         const inFlight=previewTasks.current.get(record.id);
-        if(inFlight?.text===record.original && inFlight.glossary===glossaryRef.current) await inFlight.promise.catch(()=>{});
+        if(!inFlight?.native && inFlight?.text===record.original && inFlight.glossary===glossaryRef.current) await inFlight.promise.catch(()=>{});
         if(!valid()||requestSignal.aborted)return;
         const previous=findRecord(record.id)?.translation;
         const publication=createTranslationPublication(previous);
@@ -493,11 +495,6 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
           }
           showOriginal(result.text);
           updateRecord(record.id, { status: 'translating' });
-          if(record.sourcePending || record.language==='ko-KR' || displayOptions.current.transcribeOnly){
-            preview?.controller.abort();
-            previewTasks.current.delete(record.id);
-            previewContexts.current.delete(record.id);
-          }
           queueTranslation(record, currentEngine, session);
         } catch (failure) {
           if (session !== epoch.current || !alive.current) return;
@@ -609,7 +606,7 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
 
   function previewLive(record, currentEngine, session) {
     if(displayOptions.current.transcribeOnly || record.translationPacing!=='realtime')return;
-    if(record.original.trim().split(/\s+/u).length<4 || previewTasks.current.has(record.id))return;
+    if(previewTasks.current.has(record.id))return;
     if(record.language!=='en-US'||!record.sourcePending||/[가-힣]/u.test(record.original)||!canStartPreview(record.original))return;
     livePreviewRunner.current ||= createLatestTaskRunner({delay:0,canRun:()=>translationJobs.current.size<2,
       run:async(task,emit)=>{
@@ -620,8 +617,9 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
         const previous=previewTasks.current.get(task.id);
         if(previous)return;
         const controller=new AbortController();livePreviewAbort.current=controller;
-        const promise=task.engine.translateDraft(task.text,'en-US',{signal:controller.signal,onText:emit,context:task.context,glossary:task.glossary});
-        previewTasks.current.set(task.id,{text:task.text,glossary:task.glossary,promise,controller});
+        const native=!task.glossary && task.engine.nativeTranslators.get('en-US');
+        const promise=native ? translateNative(native,task.text,{onText:emit,signal:controller.signal,timeoutMs:900}) : task.engine.translateDraft(task.text,'en-US',{signal:controller.signal,onText:emit,context:task.context,glossary:task.glossary});
+        previewTasks.current.set(task.id,{text:task.text,glossary:task.glossary,promise,controller,native:Boolean(native)});
         try{return await promise;}
         finally{if(livePreviewAbort.current===controller)livePreviewAbort.current=null;}
       },
@@ -631,6 +629,19 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
       },onError:()=>{},
     });
     livePreviewRunner.current.submit({id:record.id,text:record.original,context:stableContext(record),glossary:glossaryRef.current,engine:currentEngine,session});
+  }
+  const standby=useRef(null);
+  const vocabulary=()=>glossaryRef.current.split(/[\n=,]/).map(word=>word.trim()).filter(word=>word&&word.length<=80).slice(0,80);
+  function reserveSpeech(){
+    if(LOCAL_QWEN || speechProvider!=='google')return;
+    engine.current ||= new MeetingEngine();
+    const options={language,vocabulary:vocabulary()};
+    if(!displayOptions.current.transcribeOnly)void engine.current.prepare(language,{
+      speechProvider,source,translationEnabled:true,verifyTranslation:true
+    }).catch(()=>{});
+    const socket=createSpeechStandby(createGoogleLive,options);
+    standby.current={socket,key:JSON.stringify(options)};
+    return ()=>{socket.dispose();if(standby.current?.socket===socket)standby.current=null;};
   }
   async function createLiveSession(currentEngine,session,inputLanguage=language,signal=currentEngine.controller.signal){
     const used=new Set(historyRef.current.records.map(row=>row.speakerId).filter(Boolean));
@@ -659,7 +670,7 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
           // starve translation and does not cause a new paid call per token.
           const stalePreview=requested && (record.language!=='en-US'||record.translationPacing!=='realtime'||!canPublishPreview(record.original,requested.text));
           if(stalePreview)requested.controller.abort();
-          const update = { ...record,captureStartedAt:captureClock.current,firstSourceAfterCaptureMs:previous?.firstSourceAfterCaptureMs??Math.round(performance.now()-captureClock.current), translation: record.language === 'ko-KR' || stalePreview ? '' : previous?.translation || record.translation, status: record.sourcePending ? 'recognizing' : record.language === 'ko-KR' ? 'recognizing' : 'translating', error: '' };
+          const update = { ...record,captureStartedAt:captureClock.current,firstVoiceAt:firstVoiceClock.current,firstSourceAfterCaptureMs:previous?.firstSourceAfterCaptureMs??Math.round(performance.now()-captureClock.current), translation: record.language === 'ko-KR' || stalePreview ? '' : previous?.translation || record.translation, status: record.sourcePending ? 'recognizing' : record.language === 'ko-KR' ? 'recognizing' : 'translating', error: '' };
           if (findRecord(record.id)) updateRecord(record.id, update);
           else appendRecord(update);
           previewLive(record,currentEngine,session);
@@ -667,10 +678,15 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
         onFinal: record => {
           if (session !== epoch.current || !alive.current) return;
           const preview=previewTasks.current.get(record.id);
-          if(preview && (glossaryRef.current!==preview.glossary || record.original!==preview.text))preview.controller.abort();
+          if(preview && (preview.native || glossaryRef.current!==preview.glossary || record.original!==preview.text))preview.controller.abort();
           record={...record,sample:samplePreviewToken.current!==null};
           const previous=findRecord(record.id);
           updateRecord(record.id, { ...record, translation: record.language === 'ko-KR' ? '' : previous?.translation || '', status: record.language === 'ko-KR' ? 'complete' : 'translating' });
+          if(record.sourcePending || record.language==='ko-KR' || displayOptions.current.transcribeOnly){
+            preview?.controller.abort();
+            previewTasks.current.delete(record.id);
+            previewContexts.current.delete(record.id);
+          }
           queueTranslation(record, currentEngine, session);
         },
         onError: failure => { if (session === epoch.current && alive.current) { setError(failure.message); mutateHistory(rows=>rows.map(row=>row.live && row.status!=='complete' && !translationJobs.current.has(row.id) ? {...row,status:'error',error:failure.message} : row)); void stopRef.current?.({ flush: false }); } },
@@ -688,18 +704,21 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
       const provider = LOCAL_QWEN ? createQwenLive : speechProvider === 'deepgram'
         ? (await import('./deepgram-live.mjs')).createDeepgramLive : createGoogleLive;
       if (signal.aborted) throw new DOMException('음성 연결을 취소했어요.', 'AbortError');
-      live = await provider({
+      const options = {
         allocateSpeaker, diarize: separateSpeakers,
         onStatus: message => { if(session===epoch.current&&alive.current)setError(message); },
-        language: inputLanguage==='en-US'&&!LOCAL_QWEN?'auto':inputLanguage,
-        vocabulary: glossaryRef.current.split(/[\n=,]/).map(word=>word.trim()).filter(word=>word&&word.length<=80).slice(0,80),
+        language: inputLanguage,
+        vocabulary: vocabulary(),
         signal,
         onUpdate: row => grouping.update(speakerRef.current ? {...row,speakerId:speakerRef.current,speakerManual:true} : row),
         onFinal: row => grouping.final(speakerRef.current ? {...row,speakerId:speakerRef.current,speakerManual:true} : row),
         onDiscard: rowId => grouping.discard(rowId),
         onTurnComplete: () => grouping.sourceEnd(),
         onError: handlers.onError,
-      });
+      };
+      const reserved = provider===createGoogleLive && standby.current?.key===JSON.stringify({language:options.language,vocabulary:options.vocabulary})
+        ? standby.current.socket.claim(options) : null;
+      live = reserved ? await reserved.catch(error=>{if(signal.aborted)throw error;return provider(options);}) : await provider(options);
       return {
         push(samples) { live.push(samples); grouping.audio(samples); },
         async stop(options = {}) {
@@ -718,21 +737,21 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
       throw error;
     }
   }
-  async function createCloudCapture(stream, { audioBuffer, audioContext, sample = false } = {}) {
+  async function createCloudCapture(stream, { audioBuffer, audioContext, sample = false, inputLanguage=language } = {}) {
     const session = epoch.current, currentEngine = engine.current;
     const controller = new AbortController(), pending = { controller, stream };
     const abort = () => controller.abort();
     currentEngine.controller.signal.addEventListener('abort', abort, { once: true });
     pendingCapture.current = pending;
-    let live, recorder;const buffered=[];captureClock.current=performance.now();let bufferedSamples=0;
+    let live, recorder;const buffered=[];captureClock.current=performance.now();firstVoiceClock.current=null;let bufferedSamples=0;
     const connecting=warmLive.current?.session===session
       ? Promise.resolve(warmLive.current.live)
-      : createLiveSession(currentEngine,session,language,controller.signal);
+      : createLiveSession(currentEngine,session,inputLanguage,controller.signal);
     warmLive.current=null;
     // Observe failure immediately while audio capture starts in parallel.
     void connecting.catch(()=>{});
     try {
-      recorder=await createAudioCapture(stream,{audioBuffer,audioContext,onInputStatus:setError,onPCM:samples=>{if(live)live.push(samples);else{bufferedSamples+=samples.length;if(bufferedSamples>400000){controller.abort();throw new Error('음성 연결이 늦어져 시작을 중단했어요. 다시 시작해 주세요.');}buffered.push(samples);}},onLevel:value=>inputActivity.current.update(value),onError:failure=>{setError(failure.message);controller.abort();void stopRef.current?.();},onEnded:()=>{if(!audioBuffer)setError('오디오 입력이 종료되었습니다. 장치를 확인하고 다시 연결해 주세요.');void stopRef.current?.();}});
+      recorder=await createAudioCapture(stream,{audioBuffer,audioContext,onInputStatus:setError,onPCM:samples=>{if(firstVoiceClock.current===null && samples.some(value=>Math.abs(value)>.012))firstVoiceClock.current=performance.now();if(live)live.push(samples);else{bufferedSamples+=samples.length;if(bufferedSamples>400000){controller.abort();throw new Error('음성 연결이 늦어져 시작을 중단했어요. 다시 시작해 주세요.');}buffered.push(samples);}},onLevel:value=>inputActivity.current.update(value),onError:failure=>{setError(failure.message);controller.abort();void stopRef.current?.();},onEnded:()=>{if(!audioBuffer)setError('오디오 입력이 종료되었습니다. 장치를 확인하고 다시 연결해 주세요.');void stopRef.current?.();}});
       live=await connecting;
       if (controller.signal.aborted) throw new Error('음성 연결이 취소됐어요.');
       for(const pcm of buffered)live.push(pcm);buffered.length=0;
@@ -758,7 +777,7 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
       const fixture = context.createBuffer(1, audios.reduce((sum, audio) => sum + audio.length, 0) + 24000 + (audios.length - 1) * 32000, 16000);
       let offset = 8000;
       for (const audio of audios) { fixture.copyToChannel(audio.getChannelData(0), 0, offset); offset += audio.length + 32000; }
-      sampleCapture = engine.current.cloudSpeech ? await createCloudCapture(null, { audioBuffer: fixture, sample: true }) : await createAudioCapture(null, { audioBuffer: fixture,
+      sampleCapture = engine.current.cloudSpeech ? await createCloudCapture(null, { audioBuffer: fixture, sample: true, inputLanguage:sampleLanguage==='bilingual'?'auto':sampleLanguage }) : await createAudioCapture(null, { audioBuffer: fixture,
         onPreview: segment => receivePreview(segment, language, `${token}:${segment.segmentId}`, token), onSegment: segment => {
         if (session === epoch.current && token === startToken.current) enqueue({ ...segment, sample: true, segmentKey: `${token}:${segment.segmentId}` });
       }, onError: failure => { if (session === epoch.current) setError(failure.message); } });
@@ -1080,6 +1099,6 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
     listening, starting, stopping, level, elapsed, interim, partial, draftSample, records: history.records, characterCount: history.characterCount,
     charCount: history.characterCount, historyTrimmed: history.historyTrimmed, truncated: history.historyTrimmed > 0,
     pending, speechPending, translationPending, replies, replyBusy, replyError, canSuggest: ready && engine.current?.canSuggest,
-    prepare, start, stop, testSample, changeLanguage, changeSource, changePortable, changeSpeechProfile, clear,
+    reserveSpeech, prepare, start, stop, testSample, changeLanguage, changeSource, changePortable, changeSpeechProfile, clear,
     separateSpeakers, setSeparateSpeakers, availableProvider, chooseSpeechProvider, speechProvider, currentSpeaker, selectSpeaker, assignSpeaker, composeReply, suggestReplies, submitText, retryRecord, editRecord };
 }

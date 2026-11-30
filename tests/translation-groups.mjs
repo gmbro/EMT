@@ -180,3 +180,10 @@ test('realtime dispatches long authoritative speech even without punctuation, sp
   assert.equal(f.finals.length,1);
   assert.equal(f.finals[0].original,Array(7).fill(phrase).join(' '));
 });
+test('rapid speakers in a single final packet retain each sentence in realtime mode',()=>{
+  for(const speakerId of ['A','B','']){
+    const f=fixture('realtime');
+    f.final('We have not approved the contract. The budget is fifteen thousand dollars.',{speakerId});
+    assert.deepEqual(f.finals.map(r=>r.original),['We have not approved the contract.','The budget is fifteen thousand dollars.']);
+  }
+});

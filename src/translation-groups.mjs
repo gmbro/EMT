@@ -82,11 +82,10 @@ export function createTranslationGroups({
     if (!group || disposed) return;
     if (mode === 'realtime') {
       // Confirmed sentences can leave immediately, even while a speaker label is pending.
-      const boundary = checkText && sentenceBoundary(stable);
-      if (boundary) {
-        let end = boundary, next;
-        while ((next = sentenceBoundary(stable.slice(end)))) end += next;
-        complete(stable.slice(0, end), stable.slice(end));
+      let end = checkText && sentenceBoundary(stable);
+      while (end) {
+        complete(stable.slice(0,end),stable.slice(end));
+        end=sentenceBoundary(stable);
       }
       // Google emits authoritative clause finals; long unpunctuated provider
       // finals must also progress during a single continuous speaker turn.

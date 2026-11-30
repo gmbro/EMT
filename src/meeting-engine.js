@@ -23,6 +23,15 @@ export class MeetingEngine {
   get translationClient() { return this.mtClient ||= new ModelClient(); }
   async prepare(language, { speechProvider='google', source = 'microphone', portable = false, speechProfile = 'fast', translationEnabled = true, verifyTranslation = true, onProgress, onStatus } = {}) {
     if (this.cloudSpeech) {
+      if (translationEnabled && !this.previewPreparation && globalThis.Translator?.availability) {
+        const pair={sourceLanguage:'en',targetLanguage:'ko'};
+        this.previewPreparation=(async()=>{
+          if(await window.Translator.availability(pair)!=='available'||this.destroyed)return;
+          const native=await window.Translator.create({...pair,signal:this.controller.signal});
+          if(this.destroyed)native.destroy?.();
+          else this.nativeTranslators.set('en-US',native);
+        })().catch(()=>{});
+      }
       let translation = '받아쓰기 전용';
       if (translationEnabled) translation = verifyTranslation ? await this.prepareTranslation(language, { onProgress, onStatus }) : 'Google Gemini';
       this.language = language;
