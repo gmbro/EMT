@@ -16,13 +16,14 @@ export async function createGoogleLive({onUpdate,onFinal,onDiscard,onTurnComplet
     const candidate=channel.lastHypothesis;channel.lastHypothesis='';
     const note=channel.review.finish();
     const sparse=earlyEndpoint() && sparseEnglishTurn(authoritative,voicedSamples);
-    if(note || sparse || (candidate && authoritative.trim() && candidate.length>authoritative.trim().length && onReview && earlyEndpoint())){
+    const separate=earlyEndpoint() && audioLength>=20000 && audioLength<=128000 && /[a-z]/i.test(authoritative);
+    if(note || sparse || separate || (candidate && authoritative.trim() && candidate.length>authoritative.trim().length && onReview && earlyEndpoint())){
       let pcm;
       if(!audioOverflow && audioLength){
         pcm=new Float32Array(audioLength);let at=0;
         for(const frame of audio){pcm.set(frame,at);at+=frame.length;}
       }
-      onReview?.(note,pcm,authoritative.trim(),candidate,sparse);
+      onReview?.(note,pcm,authoritative.trim(),candidate,sparse,separate);
     }
     voicedSamples=0;preVoice=[];audio=[];audioLength=0;audioOverflow=false;authoritative='';
   }
@@ -125,6 +126,12 @@ export async function createGoogleLive({onUpdate,onFinal,onDiscard,onTurnComplet
     }
     capturedSamples+=pcm.length;send(pcm);
     if(rms>=.003){lastVoice=now();health.voice();}
+    // A provider may finalize sentences for minutes without closing its turn.
+    // Release a bounded review window independently of the meeting stop button.
+    if(audioLength && authoritative.trim() && channels[0].assembler.idle &&
+       (now()-lastVoice>1250 || audioLength>=112000)){
+      finishReview(channels[0]);
+    }
   },320);
   watchdog=scheduleWatch(()=>{
     report();if(finishing||closed)return;

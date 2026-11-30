@@ -1,0 +1,97 @@
+{
+  "device": "Physical USB iPhone, Safari 27.3. Captured synthetic WAV via AudioWorklet; microphone disabled. Generic candidate capture and translation logic and production Google endpoints. Prepared main ASR connection, separator on device, test driver did not supply any expected phrases or amounts to the app.",
+  "timing": "Milliseconds since first voiced PCM callback. firstFinalMs is the first fully translated row; allThreeFinalMs is the first time three translated rows were visible and can precede a subsequent amount correction. Final row contents were checked again after the recovery queue drained.",
+  "fixtures": {
+    "concurrent": "871905626f137300d018a1f3ff5e05b5ef06ece10d04d44d2d1b31f8131a6854",
+    "overlap": "260d3ae9d8191fd1ecbede1e676b7be988dffc10c60619fc72afc2642c3dc39c"
+  },
+  "priorProductionCommit": "bb0732f",
+  "baselineStrongOverlapFirstFinalMs": [
+    2846,
+    2439,
+    2596
+  ],
+  "baseline450msFirstFinalMs": [
+    2504,
+    2453,
+    2487
+  ],
+  "duringDevelopment": "An early separated track dropped the currency unit. In the previous candidate, one 450 ms run still confused 15,000 and 16,000. Implemented bounded replay and amount rechecks before the release series.",
+  "releaseRuns": [
+    {
+      "scenario": "overlap",
+      "firstFinalMs": 2604,
+      "allThreeFinalMs": 6228,
+      "orderedWithExpectedAmountAndNegations": true,
+      "translations": [
+        "We have not approved the contract. / 우리는 계약을 승인하지 않았습니다. / complete",
+        "The budget is $15,000. / 예산은 15,000달러입니다. / complete",
+        "We have not approved the contract. / 우리는 계약을 승인하지 않았습니다. / complete"
+      ]
+    },
+    {
+      "scenario": "concurrent",
+      "firstFinalMs": 2741,
+      "allThreeFinalMs": 21382,
+      "orderedWithExpectedAmountAndNegations": true,
+      "translations": [
+        "We have not approved the contract. / 저희는 계약을 승인하지 않았습니다. / complete",
+        "The budget is $15,000. / 예산은 15,000달러입니다. / complete · 복구",
+        "We have not approved the contract. / 저희는 계약을 승인하지 않았습니다. / complete"
+      ]
+    },
+    {
+      "scenario": "overlap",
+      "firstFinalMs": 2550,
+      "allThreeFinalMs": 6220,
+      "orderedWithExpectedAmountAndNegations": true,
+      "translations": [
+        "We have not approved the contract. / 저희는 계약을 승인하지 않았습니다. / complete",
+        "The budget is $15,000. / 예산은 15,000달러입니다. / complete",
+        "We have not approved the contract. / 우리는 그 계약을 승인하지 않았습니다. / complete"
+      ]
+    },
+    {
+      "scenario": "concurrent",
+      "firstFinalMs": 2516,
+      "allThreeFinalMs": 20945,
+      "orderedWithExpectedAmountAndNegations": true,
+      "translations": [
+        "We have not approved the contract. / 아직 계약을 승인하지 않았습니다. / complete",
+        "The budget is $15,000. / 예산은 15,000달러입니다. / complete · 복구",
+        "We have not approved the contract. / 저희는 계약을 승인하지 않았습니다. / complete"
+      ]
+    },
+    {
+      "scenario": "overlap",
+      "firstFinalMs": 2488,
+      "allThreeFinalMs": 6144,
+      "orderedWithExpectedAmountAndNegations": true,
+      "translations": [
+        "We have not approved the contract. / 저희는 계약을 승인하지 않았습니다. / complete",
+        "The budget is $15,000. / 예산은 15,000달러입니다. / complete",
+        "We have not approved the contract. / 저희는 계약을 승인하지 않았습니다. / complete"
+      ]
+    },
+    {
+      "scenario": "concurrent",
+      "firstFinalMs": 2519,
+      "allThreeFinalMs": 21326,
+      "orderedWithExpectedAmountAndNegations": true,
+      "translations": [
+        "We have not approved the contract. / 저희는 계약을 승인하지 않았습니다. / complete",
+        "The budget is $15,000. / 예산은 15,000달러입니다. / complete · 복구",
+        "We have not approved the contract. / 우리는 그 계약을 승인하지 않았습니다. / complete"
+      ]
+    },
+    {
+      "scenario": "single",
+      "firstFinalMs": 3071,
+      "allThreeFinalMs": null,
+      "orderedWithExpectedAmountAndNegations": true,
+      "translations": [
+        "We have not approved the contract. / 저희는 계약을 승인하지 않았습니다. / complete"
+      ]
+    }
+  ]
+}

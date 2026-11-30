@@ -1,3 +1,4 @@
+import {createOverlapSeparator,missingVoiceIndex,separatedInsertion,sharedTail,checkedDollarAmount,speechOnset,moneyCorrection,reviewedMoneyRow} from './overlap-separation.mjs';
 import {sentenceBoundary} from './streaming-transcript.mjs';
 import { createRecordIndex, unchangedRecord, createInputActivityPublisher, createLatestCheckpointWriter } from './meeting-state.mjs';
 import { createTranslationGroups, TRANSLATION_PACING } from './translation-groups.mjs';
@@ -412,7 +413,7 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
     }
   }
 
-  function queueTranslation(record, currentEngine = engine.current, session = epoch.current) {
+  function queueTranslation(record, currentEngine = engine.current, session = epoch.current, finalStarted = false) {
     if (record.sourcePending) { updateRecord(record.id, { status: 'error', error: record.incomplete?'미완성 발화예요. 원문을 수정해 문장을 완성한 뒤 다시 번역할 수 있어요.':'인식 중 연결이 끝났어요. 이 원문은 확정되지 않았습니다.' }); return translationQueue.current; }
     if(record.language==='en-US')scheduleReplies(record.original, record.id);
     if(displayOptions.current.transcribeOnly){updateRecord(record.id,{translation:'',status:'complete',error:'',transcriptOnly:true});return translationQueue.current;}
@@ -430,7 +431,7 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
       let started;
       try {
         const inFlight=previewTasks.current.get(record.id);
-        if(!inFlight?.native && inFlight?.text===record.original && inFlight.glossary===glossaryRef.current) await inFlight.promise.catch(()=>{});
+        if(!finalStarted && !inFlight?.native && inFlight?.text===record.original && inFlight.glossary===glossaryRef.current) await inFlight.promise.catch(()=>{});
         if(!valid()||requestSignal.aborted)return;
         const previous=findRecord(record.id)?.translation;
         const publication=createTranslationPublication(previous);
@@ -658,8 +659,9 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
       do {label=next<26?String.fromCharCode(65+next):String(next+1);next++;} while(used.has(label));
       used.add(label);return label;
     }
-    let lastLiveRow,recoveryTask,preparedSentence;
+    let lastLiveRow,recoveryTask,preparedSentence,pendingReviews=0;
     const numberReview=new Map();
+    const separator=createOverlapSeparator();
     const turnRows=[];
     const recoveryController=new AbortController();
     const handlers = {
@@ -728,7 +730,7 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
             previewContexts.current.delete(record.id);
           }
           if(!record.sourcePending){turnRows.push(record.id);if(turnRows.length>100)turnRows.shift();}
-          queueTranslation(record, currentEngine, session);
+          queueTranslation(record, currentEngine, session, preparedSentence?.id===record.id && preparedSentence.text===record.original);
         },
         onError: failure => { if (session === epoch.current && alive.current) { setError(failure.message); mutateHistory(rows=>rows.map(row=>row.live && row.status!=='complete' && !translationJobs.current.has(row.id) ? {...row,status:'error',error:failure.message} : row)); void stopRef.current?.({ flush: false }); } },
     };
@@ -755,13 +757,13 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
         onFinal: row => grouping.final(speakerRef.current ? {...row,speakerId:speakerRef.current,speakerManual:true} : row),
         onDiscard: rowId => grouping.discard(rowId),
         onTurnComplete: () => grouping.sourceEnd(),
-        onReview: (note,pcm,original,candidate,sparse) => {
+        onReview: (note,pcm,original,candidate,sparse,separate) => {
           if(session!==epoch.current || !alive.current || !findRecord(lastLiveRow))return;
           const noteId=lastLiveRow;
           if(note)updateRecord(noteId,{interimReview:note});
           const text=candidate && verifiedInsertions(candidate,original,candidate) ? candidate : note;
-          if(!text && !sparse)return;
-          if(!pcm || !original || recoveryTask || translationPacingRef.current!=='realtime' || displayOptions.current.transcribeOnly)return;
+          if(!text && !sparse && !separate)return;
+          if(!pcm || !original || pendingReviews>=4 || translationPacingRef.current!=='realtime' || displayOptions.current.transcribeOnly)return;
           const anchors=[];
           for(const id of [...turnRows].reverse()){
             const r=findRecord(id);
@@ -773,16 +775,88 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
           }
           if(!anchors.length || anchors.map(a=>a.original).join(' ')!==original)return;
           const valid=()=>session===epoch.current && alive.current && !recoveryController.signal.aborted &&
-            anchors.every(a=>findRecord(a.id)?.original===a.original);
+            translationPacingRef.current==='realtime' && !displayOptions.current.transcribeOnly &&
+            anchors.every(a=>{const row=findRecord(a.id);return row?.original===a.original && !row.userEdited;});
+          const previousReview=recoveryTask;
+          pendingReviews++;
           recoveryTask=(async()=>{
-            const listen=()=>verifyTurnAudio(createGoogleLive,pcm,{compareHypotheses:!text && sparse,language:inputLanguage,vocabulary:vocabulary(),signal:AbortSignal.any([signal,recoveryController.signal])});
-            const replay=await listen();
+            await previousReview;
             if(!valid())return;
-            // When the primary stream missed the words entirely, require
-            // agreement from two replays before inserting around the anchor.
-            let parts=text && verifiedInsertions(text,original,replay);
-            if(!parts && sparse && verifiedInsertions(replay,original,replay)){
-              parts=verifiedInsertions(replay,original,await listen());
+            const verifySignal=AbortSignal.any([signal,recoveryController.signal]);
+            const listen=(samples=pcm,compareHypotheses=false)=>verifyTurnAudio(createGoogleLive,samples,{compareHypotheses,language:inputLanguage,vocabulary:vocabulary(),signal:verifySignal});
+            const uncertain=anchors.filter(row=>row.numberUncertain && !row.userEdited);
+            if(uncertain.length){
+              const [a,b]=await Promise.all([listen(pcm,true),listen(pcm,true)]);
+              for(const row of uncertain){
+                const corrected=reviewedMoneyRow(row,a,b);
+                if(!corrected || !valid())continue;
+                if(translationJobs.current.has(row.id))await translationQueue.current;
+                if(!valid())return;
+                const revised={...findRecord(row.id),original:corrected.original,translation:'',status:'translating',
+                  numberUncertain:false,interimReview:'',amountVerified:true};
+                updateRecord(row.id,revised);queueTranslation(revised,currentEngine,session);
+                if(corrected.suffix){
+                  const rows=historyRef.current.records,index=rows.findIndex(r=>r.id===row.id);
+                  const nextAt=rows[index+1]?.createdAt??row.createdAt+1;
+                  const following={...revised,id:crypto.randomUUID(),original:corrected.suffix,
+                    amountVerified:false,recovered:true,createdAt:(row.createdAt+nextAt)/2};
+                  appendRecord(following);queueTranslation(following,currentEngine,session);
+                }
+                return;
+              }
+            }
+            let parts;
+            if(text || sparse){
+              const replay=await listen(pcm,!text && sparse);
+              if(!valid())return;
+              parts=text && verifiedInsertions(text,original,replay);
+              if(!parts && sparse && verifiedInsertions(replay,original,replay)){
+                parts=verifiedInsertions(replay,original,await listen(pcm,true));
+              }
+            }
+            let separatedAfterFirst=false;
+            if(!parts && separate && valid()){
+              const stems=await separator.separate(pcm,verifySignal);
+              if(stems.length!==2 || !valid())return;
+              const closeOnsets=Math.abs(speechOnset(stems[0])-speechOnset(stems[1]))<=.4;
+              const moneyRows=anchors.filter(a=>/\$\s*\d/.test(a.original) && !a.userEdited);
+              if(anchors.length>1 && !closeOnsets && !moneyRows.length)return;
+              const voices=await Promise.all(stems.map(stem=>listen(stem)));
+              for(const row of moneyRows){
+                for(const [i,voice] of voices.entries()){
+                  if(!moneyCorrection(row.original,row.interimReview || '',voice,voice))continue;
+                  const confirmed=await listen(stems[i]);
+                  const correction=moneyCorrection(row.original,row.interimReview || '',voice,confirmed);
+                  if(!correction || !valid())return;
+                  if(translationJobs.current.has(row.id))await translationQueue.current;
+                  if(!valid() || findRecord(row.id)?.userEdited)return;
+                  const revised={...findRecord(row.id),original:correction,translation:'',status:'translating',
+                    numberUncertain:false,interimReview:'',amountVerified:true};
+                  updateRecord(row.id,revised);
+                  queueTranslation(revised,currentEngine,session);
+                  return;
+                }
+              }
+              if(anchors.length>1 && !closeOnsets)return;
+              const missing=missingVoiceIndex(original,voices);
+              if(missing<0 || !valid())return;
+              let check;
+              if(/\b(?:budget|cost|price|payment|fee|amount)\b/i.test(voices[missing]) && /\d/.test(voices[missing]) && !/[$€£¥]|dollars?|euros?|pounds?|won|yen/i.test(voices[missing])){
+                const tails=[.65,.9].map(seconds=>sharedTail(pcm,stems[missing],seconds));
+                if(tails.every(Boolean)){
+                  const [a,b]=await Promise.all(tails.map(tail=>listen(tail)));
+                  const amount=checkedDollarAmount(voices[missing],a,b);
+                  if(amount){voices[missing]=amount;check=amount;}
+                }
+              }
+              check ||= await listen(stems[missing]);
+              parts=separatedInsertion(original,voices,check);
+              if(parts){
+                separatedAfterFirst=Boolean(parts.after.length);
+                const extra=voices[missing].trim().toLowerCase();
+                if(historyRef.current.records.some(r=>r.id!==noteId &&
+                  Math.abs(r.createdAt-anchors[0].createdAt)<8000 && r.original.trim().toLowerCase()===extra))return;
+              }
             }
             if(!valid()||!parts)return;
             const rows=historyRef.current.records;
@@ -793,9 +867,10 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
               appendRecord(row);queueTranslation(row,currentEngine,session);
             });
             insert(parts.before,rows[first-1]?.createdAt??rows[first].createdAt-1,rows[first].createdAt);
-            insert(parts.after,rows[last].createdAt,Math.min(rows[last+1]?.createdAt??Infinity,rows[last].createdAt+1));
+            const after=separatedAfterFirst?first:last;
+            insert(parts.after,rows[after].createdAt,Math.min(rows[after+1]?.createdAt??Infinity,rows[after].createdAt+1));
             if([...parts.before,original,...parts.after].join(' ')===text)updateRecord(noteId,{interimReview:''});
-          })().catch(()=>{}).finally(()=>{recoveryTask=null;});
+          })().catch(()=>{}).finally(()=>{if(--pendingReviews===0)recoveryTask=null;});
         },
         onError: handlers.onError,
       };
@@ -811,7 +886,7 @@ export function useMeeting({transcribeOnly=false,guidesEnabled=true,typedDraft='
             await recoveryTask;
             if(options.flush!==false)grouping.flush({includeDrafts:true});
           } finally {
-            grouping.dispose();
+            separator.close();grouping.dispose();
             if(liveGrouping.current===grouping)liveGrouping.current=null;
           }
         },
