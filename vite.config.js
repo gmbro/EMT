@@ -1,3 +1,4 @@
+import {separationAssets} from './separation-assets.mjs';
 import {retainDeploymentAssets} from './deployment-assets.mjs';
 import {qwenLocalPlugin} from './local/qwen/vite-plugin.mjs';
 import { defineConfig, loadEnv } from 'vite';
@@ -51,7 +52,7 @@ const localTranslation = () => {
 };
 
 export default defineConfig(({command})=>({
-  plugins: [qwenLocalPlugin(command==='serve'&&process.env.EMT_LOCAL_QWEN==='1'), react(), localTranslation(), retainDeploymentAssets(), { name: 'release-metadata', generateBundle() {
+  plugins: [separationAssets(), qwenLocalPlugin(command==='serve'&&process.env.EMT_LOCAL_QWEN==='1'), react(), localTranslation(), retainDeploymentAssets(), { name: 'release-metadata', generateBundle() {
     this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify(release) });
   } }],
   define: { __LOCAL_QWEN__: JSON.stringify(command==='serve'&&process.env.EMT_LOCAL_QWEN==='1'), __BUILD_ID__: JSON.stringify(release.buildId) },
