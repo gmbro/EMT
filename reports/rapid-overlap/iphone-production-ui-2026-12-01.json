@@ -1,0 +1,27 @@
+{
+  "commit": "9c2bf64",
+  "publicUrl": "https://emt-theta.vercel.app/",
+  "device": "USB iPhone, Safari 27.3",
+  "input": "concurrent-voices.wav played into a synthetic microphone MediaStream. No physical microphone or field participants.",
+  "timing": "Seconds since scheduled start of the fixture in the test AudioContext. MutationObserver counted fully translated rows rendered on the live meeting screen.",
+  "runs": [
+    {
+      "fixture": "concurrent-voices.wav",
+      "english": [
+        "We have not approved the contract. [복구됨]",
+        "The budget is $15,000.",
+        "We have not approved the contract."
+      ],
+      "korean": [
+        "우리는 계약을 승인하지 않았습니다.",
+        "예산은 15,000달러입니다.",
+        "아직 계약을 승인하지 않았습니다."
+      ],
+      "completeRowSeconds": {
+        "1": 2.984,
+        "2": 5.96,
+        "3": 27.384
+      }
+    }
+  ]
+}

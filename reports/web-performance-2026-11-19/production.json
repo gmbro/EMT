@@ -1,0 +1,54 @@
+{
+  "checkedAt": "2026-11-18T16:18:45.500Z",
+  "synthetic": true,
+  "buildId": "c6b15d55bf2c",
+  "health": {
+    "ready": true,
+    "model": "gemini-3.5-flash-lite",
+    "replyModel": "gemini-3.8-flash",
+    "audio": "Google Gemini Live Transcribe",
+    "translation": "Google Gemini",
+    "store": false
+  },
+  "denied": [
+    {
+      "path": "/.env.local",
+      "status": 404
+    },
+    {
+      "path": "/tests/performance-browser.html",
+      "status": 404
+    },
+    {
+      "path": "/tests/performance-browser.js",
+      "status": 404
+    },
+    {
+      "path": "/reports/web-performance-2026-11-19/summary.json",
+      "status": 404
+    }
+  ],
+  "translation": {
+    "firstTokenMs": 1232,
+    "totalMs": 1235,
+    "text": "아직 계약을 승인하지 않았습니다. 구현 전에 보안 검토가 필요합니다. 내일까지 수정된 제안서를 보내주시기 바랍니다.",
+    "model": "gemini-3.5-flash-lite"
+  },
+  "foreign-origin": 403,
+  "arbitrary-model": 400,
+  "pageStatus": 200,
+  "nosniff": "nosniff",
+  "finalObservedBuildId": "537f7321be03",
+  "sourceDifferencesFromVerifiedBuild": [
+    "vercel.json"
+  ],
+  "browserConsoleErrors": [],
+  "browserButtonsVerified": [
+    "새 노트",
+    "마이크 없이 작업 화면 열기",
+    "문단 나누기",
+    "다 말하고 번역하기",
+    "설정",
+    "닫기"
+  ]
+}

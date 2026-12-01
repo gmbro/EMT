@@ -1,0 +1,36 @@
+{
+  "checkedAt": "2026-11-18T16:32:35.995Z",
+  "origin": "https://emt-theta.vercel.app",
+  "commit": "c20a1f4",
+  "verifiedApplicationSources": 58,
+  "platformDifferences": [
+    "vercel.json"
+  ],
+  "buildId": "df3cf27c082a",
+  "assets": [
+    "assets/meeting-export-Cldcbhbv.js",
+    "assets/deepgram-live-CqSQlJ9k.js",
+    "assets/capture.worklet-CZyDhYwF.js"
+  ],
+  "forbidden": [
+    [
+      "/.env.local",
+      404
+    ],
+    [
+      "/tests/audio-capture-worklet.mjs",
+      404
+    ],
+    [
+      "/reports/realtime-efficiency-2026-11-19/quality.json",
+      404
+    ]
+  ],
+  "translation": {
+    "source": "The floor is minus 15%, not plus 15%. We have not approved the $1.25 million budget. Please respond by Friday.",
+    "text": "하한선은 플러스 15%가 아니라 마이너스 15%입니다. 저희는 125만 달러 예산을 승인한 적이 없습니다. 금요일까지 답변해 주세요.",
+    "model": "gemini-3.5-flash-lite",
+    "firstTranslationMs": 1031,
+    "completeMs": 1144
+  }
+}
